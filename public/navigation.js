@@ -32,7 +32,7 @@ const mobileNavToggle = document.getElementById('mobile-nav-toggle');
 let applyingHistory = false;
 let activeWorkspace = 'create';
 let previousWorkspace = 'create';
-const validWorkspaces = new Set(['home', 'create', 'brand', 'calendar', 'review', 'publishing','reels']);
+const validWorkspaces = new Set(['home', 'create', 'brand', 'calendar', 'review', 'publishing','reels','audio']);
 
 
 export function navigateToWorkspace(section, { history = true } = {}) {
@@ -40,6 +40,7 @@ export function navigateToWorkspace(section, { history = true } = {}) {
   if (section !== activeWorkspace) previousWorkspace = activeWorkspace;
   activeWorkspace = section;
   const sections = {
+    audio: [document.getElementById('nav-audio'), document.getElementById('section-audio')],
     home: [homeButton, homeSection],
     create: [createButton, createSection],
     brand: [brandButton, brandSection],
@@ -103,3 +104,5 @@ let restoredWorkspace = 'create';
 try { restoredWorkspace = localStorage.getItem(WORKSPACE_KEY) || 'create'; } catch { /* use fallback */ }
 window.history.replaceState({ workspace: restoredWorkspace }, '', '#' + restoredWorkspace);
 navigateToWorkspace(restoredWorkspace, { history: false });
+
+document.getElementById('nav-audio').addEventListener('click', () => navigateToWorkspace('audio'));

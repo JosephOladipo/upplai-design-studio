@@ -1,4 +1,6 @@
-import { artworkInstructions, aiLogoProhibition } from './artwork-policy.mjs';
+import { instructionText } from './instruction-limits.js';
+import { assertPlanningCapacity } from './ai-prompt-capacity.mjs';
+import { artworkInstructions, aiLogoProhibition, resolveVisualPolicy } from './artwork-policy.mjs';
 import {
   planSchema,
   validatePlan,
@@ -89,6 +91,9 @@ function chooseMockComposition(input) {
 
 
 export function mockPlan(input) {
+  // Resolve before returning mock plans too: Mock Mode must never hide a
+  // brand-policy conflict that Live Mode would report.
+  resolveVisualPolicy(input.brandContext, input.customDirection, input.visualStyle);
   const brandDirection = brandVisualDirection(input.brandContext);
   const long =
     input.headline.length > 95 ||
@@ -138,8 +143,10 @@ export function mockPlan(input) {
                       : 'A premium abstract editorial composition derived from the content.'
     );
 
+  const concept = visualConcept.length <= 1000 ? visualConcept : 'Follow the original post-specific Design Prompt supplied separately to image generation.';
+  const mockBrand = brandDirection.length <= 2500 ? brandDirection : brandVisualDirection(input.brandContext ? { ...input.brandContext, aiInstruction: '' } : null);
   const plan = {
-    visualConcept,
+    visualConcept: concept,
     subjectType,
     imageStyle: style,
 
@@ -177,10 +184,10 @@ export function mockPlan(input) {
         : 'top-left',
 
     imagePrompt:
-      `${visualConcept} ` +
+      `${concept} ` +
       `Use a ${style} visual language. ` +
       `The primary visual approach is ${subjectType}. ` +
-      `${brandDirection} ` +
+      `${mockBrand} ` +
       `Create strong visual hierarchy, depth and intentional negative space.`
   };
 
@@ -192,6 +199,9 @@ export async function createDesignPlan({
   input,
   client
 }) {
+  instructionText(input.customDirection || '');
+  instructionText(input.brandContext?.aiInstruction || '', 'Brand AI Instructions');
+  resolveVisualPolicy(input.brandContext, input.customDirection, input.visualStyle);
 
   if (config.mockMode) {
     return mockPlan(input);
@@ -209,9 +219,8 @@ export async function createDesignPlan({
   }
 
   const brandDirection = brandVisualDirection(input.brandContext);
-  const fullArtworkDirection = input.renderMode === 'full-ai-artwork' ? artworkInstructions(input.customDirection) : '';
-  const response =
-    await client.responses.create({
+  const fullArtworkDirection = artworkInstructions(input.brandContext, input.customDirection, input.visualStyle);
+  const request = {
 
       model: config.designModel,
 
@@ -355,7 +364,9 @@ ${aiLogoProhibition}
           schema: planSchema
         }
       }
-    });
+  };
+  assertPlanningCapacity(request, config);
+  const response = await client.responses.create(request);
 
 
   if (

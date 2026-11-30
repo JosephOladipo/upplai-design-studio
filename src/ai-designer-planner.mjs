@@ -1,3 +1,6 @@
+import { instructionText } from './instruction-limits.js';
+import { normalizeBrandContext } from './ai-brand.mjs';
+import { assertPlanningCapacity } from './ai-prompt-capacity.mjs';
 import { artworkInstructions } from './artwork-policy.mjs';
 
 export const aiDesignerFormats = Object.freeze(['auto', 'single_image', 'carousel', 'multi_page']);
@@ -18,6 +21,8 @@ export function normalizeAiDesignerInput(value = {}) {
   if (!rawCopy) throw new Error('Paste your copy before asking AI Designer to create a plan.');
   return {
     rawCopy,
+    designPrompt: instructionText(value.designPrompt ?? ''),
+    brandContext: value.brandContext ? normalizeBrandContext(value.brandContext) : null,
     creativeDirection: text(value.creativeDirection, 1200),
     format: enumValue(value.format, aiDesignerFormats, 'auto'),
     textMode: enumValue(value.textMode, aiDesignerTextModes, 'auto'),
@@ -54,10 +59,10 @@ function mockPlan(input) {
     headline: index === 0 ? headline : (items[index] || headline),
     body: index === 0 ? body : (items[index + 1] || body),
     cta: index === count - 1 ? cta : '',
-    layoutDirection: index === 0 ? 'Oversized readable headline with generous white space.' : 'Clear editorial hierarchy with native readable text.',
-    visualDirection: input.creativeDirection || 'Bright premium Upplai composition with subtle pale blue and pink accents.'
+    layoutDirection: index === 0 ? 'Oversized readable headline with generous intentional space.' : 'Clear editorial hierarchy with native readable text.',
+    visualDirection: input.creativeDirection || 'Follow the selected brand palette and visual treatment with appropriate contrast.'
   }));
-  return { format, recommendedFormat: format, recommendedTextMode: textMode, formatReason: input.format === 'auto' && format !== 'single_image' ? 'The source is dense enough to stay readable across multiple pages.' : 'The strongest core message can be made readable in the selected format.', fitStrategy: format === 'single_image' ? 'compress' : 'sequence', compressionLevel: input.rawCopy.length > 500 ? (input.rewriteStrength === 'strong' ? 'strong' : 'moderate') : 'light', usedReferenceImage: input.hasReferenceImage && input.referenceUsage !== 'none', referenceUsage: input.referenceUsage, textMode, fontStyle: input.fontStyle === 'auto' ? (textMode === 'native' ? 'modern_sans' : 'premium') : input.fontStyle, tone: 'professional', rewriteStrength: input.rewriteStrength, headline, subheadline: '', body, cta, designIntent: 'Turn the supplied copy into a concise, readable social design without adding unsupported facts.', layoutDirection: 'Use strong hierarchy and a bright, spacious reading area.', visualDirection: input.creativeDirection || 'Clean premium career-tech look.', slides };
+  return { format, recommendedFormat: format, recommendedTextMode: textMode, formatReason: input.format === 'auto' && format !== 'single_image' ? 'The source is dense enough to stay readable across multiple pages.' : 'The strongest core message can be made readable in the selected format.', fitStrategy: format === 'single_image' ? 'compress' : 'sequence', compressionLevel: input.rawCopy.length > 500 ? (input.rewriteStrength === 'strong' ? 'strong' : 'moderate') : 'light', usedReferenceImage: input.hasReferenceImage && input.referenceUsage !== 'none', referenceUsage: input.referenceUsage, textMode, fontStyle: input.fontStyle === 'auto' ? (textMode === 'native' ? 'modern_sans' : 'premium') : input.fontStyle, tone: 'professional', rewriteStrength: input.rewriteStrength, headline, subheadline: '', body, cta, designIntent: 'Turn the supplied copy into a concise, readable social design without adding unsupported facts.', layoutDirection: 'Use strong hierarchy, appropriate contrast and intentional space.', visualDirection: input.creativeDirection || 'A message-appropriate premium visual treatment guided by the selected brand.', slides };
 }
 
 export function normalizeAiDesignerPlan(value, input) {
@@ -75,9 +80,12 @@ export function normalizeAiDesignerPlan(value, input) {
 
 export async function planAiDesigner({ config, input, client }) {
   const normalized = normalizeAiDesignerInput(input);
-  if (config.mockMode) return mockPlan(normalized);
+  const originals = { designPrompt: normalized.designPrompt, brandContext: normalized.brandContext };
+  if (config.mockMode) return { ...mockPlan(normalized), ...originals };
   if (!client) { const { default: OpenAI } = await import('openai'); client = new OpenAI({ apiKey: config.apiKey, maxRetries: 0, timeout: config.timeout }); }
-  const response = await client.responses.create({ model: config.designModel, store: false, max_output_tokens: 3200, instructions: `Return JSON only with format, recommendedFormat, textMode, recommendedTextMode, fontStyle, tone, headline, subheadline, body, cta, designIntent, layoutDirection, visualDirection, formatReason, fitStrategy, compressionLevel, and slides. Preserve supplied meaning and do not invent facts. Raw copy may be long: plan and compress it before output. For explicit single_image, create a concise hook (max 100 chars), support copy (max 260 chars) and CTA; only recommend another format when readability cannot be preserved. For auto, choose carousel for lists/teaching and multi_page for dense long content. Choose native text for significant copy; choose full_ai only for short copy. Reference intent is metadata only and cannot override brand rules. ${artworkInstructions(normalized.creativeDirection)}`, input: JSON.stringify(normalized) });
+  const request = { model: config.designModel, store: false, max_output_tokens: 3200, instructions: `Return JSON only with format, recommendedFormat, textMode, recommendedTextMode, fontStyle, tone, headline, subheadline, body, cta, designIntent, layoutDirection, visualDirection, formatReason, fitStrategy, compressionLevel, and slides. Preserve supplied meaning and do not invent facts. Raw copy may be long: plan and compress it before output. For explicit single_image, create a concise hook (max 100 chars), support copy (max 260 chars) and CTA; only recommend another format when readability cannot be preserved. For auto, choose carousel for lists/teaching and multi_page for dense long content. Choose native text for significant copy; choose full_ai only for short copy. Reference intent is metadata only and cannot override brand rules. ${artworkInstructions(normalized.brandContext, normalized.designPrompt || normalized.creativeDirection)}`, input: JSON.stringify(normalized) };
+  assertPlanningCapacity(request, config);
+  const response = await client.responses.create(request);
   let parsed; try { parsed = JSON.parse(response.output_text || ''); } catch { throw new Error('AI Designer returned malformed structured content.'); }
-  return normalizeAiDesignerPlan(parsed, normalized);
+  return { ...normalizeAiDesignerPlan(parsed, normalized), ...originals };
 }

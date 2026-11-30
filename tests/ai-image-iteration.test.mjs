@@ -11,8 +11,8 @@ test('refinement uses the supported OpenAI Images edit API with a reference imag
   const image = await source('../src/openai-image.mjs');
   assert.match(image, /client\.images\.edit/);
   assert.doesNotMatch(image, /input_fidelity/);
-  assert.match(image, /artworkInstructions\(copy\.customDirection\)/);
-  assert.match(image, /background: backgroundPolicy === 'white'/);
+  assert.match(image, /resolveVisualPolicy/);
+  assert.match(image, /background: 'opaque'/);
   assert.match(image, /Do not add text, logos, or watermarks/);
 });
 

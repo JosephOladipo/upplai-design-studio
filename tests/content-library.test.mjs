@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFolder, renameFolder, deleteFolder, assignFolder, setArchived, groupContentRows } from '../src/content-library.js';
+import { createFolder, renameFolder, deleteFolder, assignFolder, setArchived, groupContentRows, organizeRows } from '../src/content-library.js';
+import { selectAllRows } from '../src/calendar.js';
 const memory=()=>{const m=new Map;return{getItem:k=>m.get(k)||null,setItem:(k,v)=>m.set(k,v)}};
 test('content library folders, archive, and priority groups preserve calendar rows',()=>{const storage=memory();const {folder}=createFolder('Resume Tips',storage);renameFolder(folder.id,'Resume Series',storage);const rows=[{id:'past',date:'2026-09-20',order:0,status:'generated',resultRef:'asset-a'},{id:'today',date:'2026-09-27',order:1,status:'ready'},{id:'future',date:'2026-09-28',order:2,status:'ready'}];const assigned=assignFolder(rows,'past',folder.id);const groups=groupContentRows(assigned,'2026-09-27');assert.equal(groups.today[0].id,'today');assert.equal(groups.upcoming[0].id,'future');assert.equal(groups.library[0].id,'past');const archived=setArchived(assigned,'past',true);assert.equal(archived[0].resultRef,'asset-a');assert.equal(deleteFolder(folder.id,archived,storage)[0].folderId,null);});
+test('opening a folder isolates its posts and select-all receives only the visible IDs',()=>{const rows=[{id:'dec-1',folderId:'dec',date:'2026-12-01',order:0},{id:'nov-1',folderId:'nov',date:'2026-11-01',order:1},{id:'dec-2',folderId:'dec',date:'2026-12-02',order:2}];const december=organizeRows(rows,'2026-12-01',{folderId:'dec'});assert.deepEqual(december.map(row=>row.id),['dec-1','dec-2']);assert.deepEqual([...selectAllRows(december)],['dec-1','dec-2']);});

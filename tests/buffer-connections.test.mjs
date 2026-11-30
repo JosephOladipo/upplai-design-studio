@@ -19,6 +19,8 @@ test('legacy and JSON Buffer connection configuration are safe and credential-fr
   assert.deepEqual(getBufferConnections({ BUFFER_API_KEY:'legacy-secret' }).map(({id,name})=>({id,name})),[{id:'legacy',name:'Buffer'}]);
   const parsed=getBufferConnections({ BUFFER_CONNECTIONS_JSON:JSON.stringify(connections) });
   assert.equal(parsed.length,2); assert.throws(()=>getBufferConnections({ BUFFER_CONNECTIONS_JSON:'{' }),/valid JSON/);
+  assert.deepEqual(getBufferConnections({ BUFFER_CONNECTIONS_JSON:'{', BUFFER_API_KEY:'current-valid-key' }).map(({id,apiKey})=>({id,apiKey})),[{id:'legacy',apiKey:'current-valid-key'}]);
+  assert.deepEqual(getBufferConnections({ BUFFER_CONNECTIONS_JSON:JSON.stringify(connections), BUFFER_API_KEY:'current-valid-key' }).map(({id,apiKey})=>({id,apiKey})),[{id:'legacy',apiKey:'current-valid-key'}]);
   assert.doesNotMatch(JSON.stringify(parsed.map(({id,name})=>({id,name}))),/secret/);
 });
 
@@ -28,6 +30,7 @@ test('channels aggregate by connection, retain composite identity, isolate failu
   assert.equal(result.duplicates.length,1); assert.equal(result.duplicates[0].channelId,'duplicate-facebook');
   const partial=await aggregateBufferChannels({ connections, fetcher:async (url, init)=>init.headers.authorization==='Bearer a-secret' ? fetcher(url,init) : Promise.reject(new Error('bad')) });
   assert.equal(partial.channels.length,2); assert.equal(partial.connections.find(item=>item.id==='buffer-b').status,'error');
+  assert.match(partial.connections.find(item=>item.id==='buffer-b').error,/Could not reach Buffer/);
 });
 
 test('mixed publish routes each destination to its owning connection and preserves per-channel results', async () => {

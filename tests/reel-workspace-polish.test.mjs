@@ -34,14 +34,14 @@ test('scene controls remain readable and delete only updates the active Reel pro
   assert.match(reels, /project=deleteScene\(project,i\);selected=Math\.max\(0,Math\.min\(selected,project\.scenes\.length-1\)\);save\(\);render\(\)/);
 });
 
-test('audio library architecture is metadata-only and honestly empty', () => {
+test('licensed built-in catalog stays empty while the reusable upload library is accessible', () => {
   assert.deepEqual(reelMusicLibrary, []);
   assert.ok(reelMusicCategories.includes('Technology'));
   assert.equal(normalizeReelMusicTrack({}), null);
   const track = normalizeReelMusicTrack({ id: 'safe-1', title: 'Royalty-free loop', category: 'Chill', duration: 30, license: 'CC0' });
   assert.equal(track.category, 'Chill');
   assert.equal(track.duration, 30);
-  assert.match(reels, /Music library coming soon\. Upload your own audio for now\./);
+  assert.match(reels, /Add Audio \/ Choose from Library/);
   assert.match(reels, /Add platform music after export/);
   assert.doesNotMatch(reels, /Instagram music search|TikTok music search/i);
 });

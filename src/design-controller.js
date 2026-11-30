@@ -37,6 +37,8 @@ export function calendarRowToDesignInput(row) {
     aiComposition: row.ai?.composition,
     aiDirection: row.ai?.direction,
     aiQuality: row.ai?.quality,
+    logoVisibility: row.logoVisibility,
+    logoPlacement: row.logoPlacement,
     aiRenderMode: row.ai?.renderMode || 'visual-native-text',
     aiDesignPrompt: row.ai?.designPrompt || ''
   });

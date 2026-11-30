@@ -6,6 +6,11 @@ export function setupDesignReformat(adapter) {
   const preset = panel.querySelector('#design-format');
   const custom = panel.querySelector('#design-custom-size');
   const action = panel.querySelector('#design-format-action');
+  const cropControls = panel.querySelector('#design-crop-controls');
+  const cropZoom = panel.querySelector('#design-crop-zoom');
+  const cropX = panel.querySelector('#design-crop-x');
+  const cropY = panel.querySelector('#design-crop-y');
+  const cropReset = panel.querySelector('#design-crop-reset');
   const apply = panel.querySelector('#design-format-apply');
   const history = panel.querySelector('#design-format-versions');
   const previous = panel.querySelector('#design-format-previous');
@@ -16,6 +21,10 @@ export function setupDesignReformat(adapter) {
   preset.add(new Option('Custom', 'custom'));
   preset.value = 'story';
   preset.addEventListener('change', () => { custom.hidden = preset.value !== 'custom'; });
+  const cropState = () => ({ zoom: Number(cropZoom?.value) || 1, x: Number(cropX?.value) || 50, y: Number(cropY?.value) || 50 });
+  const syncCropControls = () => { if (cropControls) cropControls.hidden = action.value !== 'fill'; };
+  action.addEventListener('change', syncCropControls); syncCropControls();
+  cropReset?.addEventListener('click', () => { cropZoom.value = '1'; cropX.value = '50'; cropY.value = '50'; });
 
   const label = (name, size) => `${name} — ${size.width} × ${size.height}`;
   function sync() {
@@ -23,6 +32,8 @@ export function setupDesignReformat(adapter) {
     history.value = String(current);
     const full = adapter.mode() === 'full-ai-artwork';
     action.closest('label').hidden = !full;
+    if (!full && action.value === 'reformat') action.value = 'fit';
+    syncCropControls();
     apply.textContent = full ? 'Create Format Version' : 'Resize as New Version';
     apply.disabled = busy;
     history.disabled = busy;
@@ -68,6 +79,16 @@ export function setupDesignReformat(adapter) {
         result.aiDesign = generated;
         result.preview.style.background = `url("${generated.image}") center / contain no-repeat #FFFFFF`;
         result.preview.dataset.generationContext = JSON.stringify({ plan: generated.plan, planId: generated.planId, value: original.value });
+      }
+      if (action.value === 'fill') {
+        const crop = cropState();
+        // background sizing/position is carried into the DOM clone consumed by
+        // the existing PNG exporter, so preview and downloaded pixels match.
+        result.preview.style.backgroundSize = `${Math.max(100, crop.zoom * 100)}% auto`;
+        result.preview.style.backgroundPosition = `${crop.x}% ${crop.y}%`;
+        result.preview.style.backgroundRepeat = 'no-repeat';
+        result.preview.style.overflow = 'hidden';
+        result.resizeTransform = { mode: 'fill', zoom: crop.zoom, position: { x: crop.x, y: crop.y }, target };
       }
       // Fit Original uses the exact existing flattened background with contain.
       setCanvasDimensions(result.preview, target);

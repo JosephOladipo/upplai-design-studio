@@ -10,7 +10,7 @@ export function normalizeAudio(audio = {}) {
   return { mode: ['none', 'music', 'original'].includes(audio.mode) ? audio.mode : 'none',
     assetRef: typeof audio.assetRef === 'string' && audio.assetRef.startsWith('reel-upload:') ? audio.assetRef : '',
     filename: String(audio.filename || '').slice(0, 200), volume: unit(audio.volume ?? 1),
-    offset: Math.max(0, Math.min(3600, Number(audio.offset) || 0)), originalMuted: audio.originalMuted !== false };
+    offset: Math.max(0, Math.min(3600, Number(audio.offset) || 0)), trimEnd: Math.max(0, Math.min(86400, Number(audio.trimEnd) || 0)), fadeIn: Math.max(0, Math.min(30, Number(audio.fadeIn) || 0)), fadeOut: Math.max(0, Math.min(30, Number(audio.fadeOut) || 0)), originalMuted: audio.originalMuted !== false };
 }
 export function timelineAt(project, seconds) {
   const total = totalDuration(project), time = Math.max(0, Math.min(total, Number(seconds) || 0));

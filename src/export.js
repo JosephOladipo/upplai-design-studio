@@ -35,8 +35,9 @@ export async function downloadPng(preview, style, filename) {
   const context = canvas.getContext('2d');
   if (!context) throw new Error('PNG export is unavailable in this browser.');
   const background = getComputedStyle(preview).backgroundColor;
-  context.fillStyle = background && background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent' ? background : '#ffffff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
+  const matte = background && background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent' ? background : '';
+  if (matte) context.fillStyle = matte;
+  if (matte) context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(image, 0, 0);
   const blob = await new Promise((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('PNG encoding failed.')), 'image/png'));
   const url = URL.createObjectURL(blob);
@@ -68,7 +69,8 @@ export async function previewPngBlob(preview) {
   const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
   const context = canvas.getContext('2d'); if (!context) throw new Error('PNG export is unavailable in this browser.');
   const background = getComputedStyle(preview).backgroundColor;
-  context.fillStyle = background && background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent' ? background : '#ffffff';
-  context.fillRect(0, 0, width, height); context.drawImage(image, 0, 0);
+  const matte = background && background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent' ? background : '';
+  if (matte) context.fillStyle = matte;
+  if (matte) context.fillRect(0, 0, width, height); context.drawImage(image, 0, 0);
   return new Promise((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('PNG encoding failed.')), 'image/png'));
 }

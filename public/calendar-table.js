@@ -1,20 +1,27 @@
 import {
   loadCalendar, saveCalendar, calendarSummary, localDateKey, normalizeStatus,
-  rowsInOrder, selectAllRows, selectTodayRows, selectUngeneratedRows, getSelectedRowsInOrder
+  rowsInOrder, selectAllRows, selectTodayRows, selectUngeneratedRows, getSelectedRowsInOrder, bulkEditCalendarRows, bulkFieldValue
 } from '/src/calendar.js';
 import { createCalendarQueue, todayEligibleIds, calendarSingleImageInput } from '/src/calendar-generation.js';
-import { calendarResultRef, saveCalendarAsset, loadCalendarAsset, removeCalendarAsset } from '/src/calendar-assets.js';
+import { calendarResultRef, saveCalendarAsset, loadCalendarAsset, removeCalendarAsset, saveMediaVariant, loadMediaVariant } from '/src/calendar-assets.js';
 import { generateCalendarDesign } from '/app.js';
-import { generateCarouselDesign } from '/carousel.js';
+import { generateCarouselDesign, generateCarouselStudio, studioProjectToDraft } from '/carousel.js';
 import { generateMultiPageDesign } from '/multi-page.js';
-import { aiRequest } from '/src/ai-style.js';
+import { aiRequest, activeBrandContext } from '/src/ai-style.js';
 import { downloadPng, previewPngBlob } from '/src/export.js';
 import { showProcessing, hideProcessing } from '/src/processing.js';
 import { loadContentLibrary, createFolder, renameFolder, deleteFolder, assignFolder, setArchived, groupContentRows } from '/src/content-library.js';
+import { visualStyles, subjectTypes, compositions } from '/src/ai-plan.mjs';
+import { createBatch, saveBatch, loadBatches, batchSummary, prepareBatch, publishReadyBatch, calendarSchedule } from '/src/batch-production.mjs';
+import { platformFitRecommendations, imageDimensions, initialResizeTransform, renderResizedImage } from '/src/media-resize.mjs';
+import { formatPresets } from '/src/design-format.js';
 
 const labels = {
   ready: 'Ready',
+  planning: 'Planning',
+  'content-ready': 'Content Ready',
   generating: 'Generating',
+  partial: 'Partial',
   'reel-ready': 'Reel Ready',
   generated: 'Generated',
   failed: 'Failed',
@@ -47,6 +54,14 @@ const calendarStatus = document.getElementById('calendar-status');
 const generateSelected = document.getElementById('generate-selected-calendar');
 const generateToday = document.getElementById('generate-today-calendar');
 const librarySearch = document.getElementById('calendar-library-search'); const libraryStatus = document.getElementById('calendar-library-status'); const libraryFormat = document.getElementById('calendar-library-format'); const libraryDate = document.getElementById('calendar-library-date'); const libraryFolder = document.getElementById('calendar-library-folder'); const folderList = document.getElementById('calendar-folder-list'); const contentGroup = document.getElementById('calendar-content-group');
+const calendarDebug = new URLSearchParams(location.search).has('calendarDebug') && ['localhost', '127.0.0.1'].includes(location.hostname);
+const reportCalendarRender = detail => {
+  if (calendarDebug) window.__calendarRenderDiagnostics = detail;
+  if (calendarDebug) console.debug('[Calendar render]', detail);
+  document.dispatchEvent(new CustomEvent('calendar:rendered', { detail }));
+  return detail;
+};
+if (calendarDebug) window.__calendarTableModuleLoaded = true;
 
 const selectionButtons = [
   'select-all-calendar',
@@ -54,6 +69,24 @@ const selectionButtons = [
   'select-ungenerated-calendar',
   'clear-calendar-selection'
 ].map(id => document.getElementById(id));
+const bulkActions = document.getElementById('calendar-bulk-actions');
+const selectedCount = document.getElementById('calendar-selected-count');
+const bulkEditor = document.getElementById('calendar-bulk-editor');
+const bulkEditorSummary = document.getElementById('calendar-bulk-editor-summary');
+const bulkFields = {
+  visualStyle: document.getElementById('bulk-visual-style'),
+  subjectType: document.getElementById('bulk-subject'),
+  composition: document.getElementById('bulk-composition'),
+  quality: document.getElementById('bulk-quality'),
+  renderMode: document.getElementById('bulk-render-mode'),
+  logoVisibility: document.getElementById('bulk-logo-visibility'),
+  logoPlacement: document.getElementById('bulk-logo-placement')
+};
+const batchReview = document.getElementById('calendar-batch-review');
+const batchSummaryNode = document.getElementById('calendar-batch-summary');
+const batchItemsNode = document.getElementById('calendar-batch-items');
+const batchSetup = document.getElementById('calendar-batch-setup');
+const batchSetupSummary = document.getElementById('calendar-batch-setup-summary');
 
 const review = document.getElementById('calendar-review');
 const reviewEmpty = document.getElementById('calendar-review-empty');
@@ -78,8 +111,16 @@ let detailId = null;
 let reviewId = null;
 let reviewObjectUrl = null;
 let carouselSlideIndex = 0;
+let activeBatch = null;
 
 const sessionResults = new Map();
+
+const optionLabel = value => value === 'auto' ? 'Auto' : value === 'none' ? 'No Main Subject' : value === '3d' ? '3D' : String(value).replaceAll('-', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+function fillBulkOptions(element, values) { element.replaceChildren(new Option('No change', ''), ...values.map(value => new Option(optionLabel(value), value))); }
+fillBulkOptions(bulkFields.visualStyle, visualStyles);
+fillBulkOptions(bulkFields.subjectType, subjectTypes);
+fillBulkOptions(bulkFields.composition, ['auto', ...compositions]);
+fillBulkOptions(bulkFields.quality, ['draft', 'standard', 'premium']);
 
 const plannedCalendarFormat = row => row.contentFormat === 'ai_designer'
   ? ({ single_image: 'single-image', carousel: 'carousel', multi_page: 'multi-page' }[row.aiDesignerPlan?.format] || 'single-image')
@@ -167,6 +208,7 @@ async function openCalendarReel(row) {
 }
 
 const aiDesignerPlannerInput = row => ({
+  designPrompt: row.ai?.designPrompt || '', brandContext: activeBrandContext(),
   rawCopy: row.rawCopy || [row.headline, row.supportingCopy, row.cta].filter(Boolean).join('\n'),
   creativeDirection: row.creativeDirection || row.ai?.direction || '',
   format: 'auto',
@@ -178,6 +220,7 @@ const aiDesignerPlannerInput = row => ({
 });
 
 const retainedAiDesignerPlan = plan => ({
+  designPrompt: plan.designPrompt || '', brandContext: plan.brandContext || null,
   format: plan.format,
   recommendedFormat: plan.recommendedFormat,
   recommendedTextMode: plan.recommendedTextMode,
@@ -238,7 +281,20 @@ async function generateAiDesignerCalendarRow(row) {
   try {
     let result;
     if (plan.format === 'carousel') {
-      result = await generateCarouselDesign(carouselFromAiDesignerPlan(plan));
+      const project = await generateCarouselStudio({
+        source: 'calendar', sourceIdentity: row.id, topic: row.rawCopy || plan.headline,
+        supportingCopy: plan.body || plan.subheadline || row.supportingCopy,
+        slideCount: plan.slides?.length || row.slideCount || 5, goal: row.goal || 'educate',
+        designMode: plan.textMode === 'full_ai' ? 'full-ai-artwork' : 'ai-assisted',
+        designPrompt: [row.ai?.designPrompt, row.creativeDirection, plan.designPrompt, plan.visualDirection, plan.designIntent].filter(Boolean).join('\n'),
+        style: row.carousel?.style || 'minimal-editorial'
+      });
+      const carousel = studioProjectToDraft(project);
+      result = await generateCarouselDesign(carousel);
+      return {
+        result, plan, carouselProject: project, carousel,
+        calendarRowPatch: { carousel, carouselProject: project, carouselProjectId: project.id, carouselProgress: `${project.slides.filter(slide => slide.visualStatus === 'ready').length}/${project.slides.length}` }
+      };
     } else if (plan.format === 'multi_page') {
       result = await generateMultiPageDesign(multiPageFromAiDesignerPlan(plan));
     } else {
@@ -263,9 +319,20 @@ async function generateAiDesignerCalendarRow(row) {
   }
 }
 
+const generateCalendarCarousel = async row => {
+  const project = await generateCarouselStudio({
+    source: 'calendar', sourceIdentity: row.id, topic: row.rawCopy || row.headline || row.carousel?.title,
+    supportingCopy: row.supportingCopy, slideCount: row.slideCount || row.carousel?.slides?.length || 5,
+    goal: row.goal || 'educate', designMode: row.carousel?.designMode || row.ai?.renderMode || 'full-ai-artwork',
+    designPrompt: row.ai?.designPrompt || row.creativeDirection || row.ai?.direction || '', style: row.carousel?.style || 'minimal-editorial'
+  });
+  const carousel = studioProjectToDraft(project);
+  const result = await generateCarouselDesign(carousel);
+  return { ...result, carouselProject: project, carousel, calendarStatus: project.status === 'ready' ? 'generated' : project.status, calendarRowPatch: { carousel, carouselProject: project, carouselProjectId: project.id, carouselProgress: `${project.slides.filter(slide => slide.visualStatus === 'ready').length}/${project.slides.length}` } };
+};
 const generateCalendarRow = row =>
   row.contentFormat === 'carousel'
-    ? generateCarouselDesign(row.carousel)
+    ? generateCalendarCarousel(row)
     : row.contentFormat === 'multi-page'
       ? generateMultiPageDesign(row.multiPage)
     : row.contentFormat === 'ai_designer'
@@ -304,8 +371,75 @@ document.addEventListener('keydown', event => {
   }
 });
 
-['input','change'].forEach(type => [librarySearch, libraryStatus, libraryFormat, libraryDate, libraryFolder].forEach(control => control.addEventListener(type, render)));
+['input','change'].forEach(type => [librarySearch, libraryStatus, libraryFormat, libraryDate, libraryFolder].forEach(control => control.addEventListener(type, () => { selectedIds = new Set(); render(); })));
 document.getElementById('calendar-add-folder').addEventListener('click', () => { const name = prompt('Folder name:'); if (!name) return; try { createFolder(name); render(); } catch (error) { calendarStatus.textContent = error.message; } });
+
+function visibleCalendarRows(currentRows, library = loadContentLibrary()) {
+  const date = libraryDate.value, query = librarySearch.value.toLowerCase();
+  let visible = currentRows.filter(row => date === 'archived' ? row.archived : !row.archived).filter(row => !libraryStatus.value || row.status === libraryStatus.value).filter(row => !libraryFormat.value || (row.contentFormat || 'single-image') === libraryFormat.value).filter(row => !libraryFolder.value || row.folderId === libraryFolder.value).filter(row => !query || `${row.headline} ${row.supportingCopy || ''} ${library.folders.find(folder => folder.id === row.folderId)?.name || ''}`.toLowerCase().includes(query)).filter(row => !date || date === 'archived' || date === 'today' && row.date === localDateKey() || date === 'upcoming' && row.date > localDateKey() || date === 'past' && row.date < localDateKey());
+  if (!query && !libraryStatus.value && !libraryFormat.value && !libraryFolder.value && !date) {
+    const groups = groupContentRows(currentRows, localDateKey()), grouped = [...groups.today, ...groups.upcoming, ...groups.library, ...groups.todayCompleted], groupedIds = new Set(grouped.map(row => row.id));
+    visible = [...grouped, ...currentRows.filter(row => !row.archived && !groupedIds.has(row.id))];
+  }
+  return visible;
+}
+
+function setActiveFolder(folderId) { libraryFolder.value = folderId || ''; selectedIds = new Set(); render(); }
+function renderBulkActions(visible) { const visibleSelected = visible.filter(row => selectedIds.has(row.id)); bulkActions.hidden = !visibleSelected.length; selectedCount.textContent = `${visibleSelected.length} selected`; document.getElementById('select-all-calendar').textContent = visibleSelected.length === visible.length && visible.length ? 'Deselect visible' : 'Select all visible'; }
+
+function renderBatchReview(batch) {
+  const summary = batchSummary(batch); batchReview.hidden = false;
+  batchSummaryNode.textContent = `${summary.total} selected posts · ${summary.ready} ready · ${summary.needsAttention} need attention · ${summary.published + summary.partial} delivered. Each post keeps its own caption, media, schedule, and publish result.`;
+  batchItemsNode.replaceChildren(...batch.items.map(item => { const row = document.createElement('div'); const status = document.createElement('p'); status.textContent = `${item.headline || item.postId} — ${item.state.replaceAll('-', ' ')}`; row.append(status); if (item.errors?.length) { const errors = document.createElement('p'); errors.className = 'batch-item-error'; errors.textContent = item.errors.join(' '); row.append(errors); } return row; }));
+}
+
+async function prepareCalendarBatch(batch, { regenerate = false } = {}) {
+  const adapters = {
+    generateCaption: async (row, platform) => {
+      const response = await fetch('/api/ai/generate-caption', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'platform', platforms: [{ id: platform, service: platform }], sourceCaption: [row.headline, row.supportingCopy, row.cta].filter(Boolean).join('\n'), instruction: row.ai?.designPrompt || row.creativeDirection || '', controls: { tone: row.publishing?.tone || '', length: row.publishing?.captionLength || 'medium', hashtags: row.publishing?.hashtags || 'none' }, context: { headline: row.headline, supportingCopy: row.supportingCopy, cta: row.cta, objective: row.publishing?.objective || '' } }) });
+      const data = await response.json(); if (!response.ok) throw new Error(data.error?.message || 'Caption generation failed.');
+      const text = data.platformCaptions?.[platform]?.[0]?.text; if (!text) throw new Error('Caption generation returned no usable caption.');
+      return { text };
+    },
+    prepareVariant: async (row, platform) => {
+      const result = await resultFor(row); if (!result?.preview) throw new Error('Generate and save this post before preparing platform media.');
+      const blob = await previewPngBlob(result.preview); const source = await imageDimensions(blob); const preset = formatPresets.find(item => item.id === platformFitRecommendations(platform, 'image')[0]) || formatPresets.find(item => item.id === 'portrait');
+      const transform = initialResizeTransform(source, preset, 'fit'); const variant = await renderResizedImage(blob, transform); const assetRef = `batch-resize:${row.id}:${platform}:${row.inputFingerprint || ''}`;
+      await saveMediaVariant(assetRef, { originalAssetRef: row.resultRef || row.id, blob: variant, transform, preset: preset.id, platform }); return { assetRef, width: preset.width, height: preset.height };
+    },
+    validate: async (row, item) => { if (!row.resultRef) throw new Error('A saved design is required before publishing.'); if (!item.platforms.length) throw new Error('Choose at least one platform.'); }
+  };
+  const prepared = await prepareBatch(batch, rows(), adapters, { regenerate, concurrency: 2, onProgress: value => { activeBatch = saveBatch(value); renderBatchReview(activeBatch); } });
+  activeBatch = saveBatch(prepared); renderBatchReview(activeBatch); return activeBatch;
+}
+
+const platformAliases = { twitter: 'x', 'twitter/x': 'x', linkedin: 'linkedin', instagram: 'instagram', facebook: 'facebook', tiktok: 'tiktok', 'tik tok': 'tiktok' };
+const platformForChannel = channel => platformAliases[String(channel.service || '').trim().toLowerCase()] || String(channel.service || '').trim().toLowerCase();
+async function uploadBatchVariant(item, platform) {
+  const stored = await loadMediaVariant(item.variants[platform]?.assetRef);
+  if (!stored?.blob) throw new Error('The prepared platform media is unavailable. Prepare this post again.');
+  const form = new FormData(); form.append('media', stored.blob, `${item.postId}-${platform}.png`);
+  const response = await fetch('/api/media/upload', { method: 'POST', body: form }); const data = await response.json();
+  if (!response.ok || !data.media?.url) throw new Error(data.error?.message || 'Media upload failed.');
+  return data.media;
+}
+async function deliverCalendarBatch(batch, schedule = false) {
+  const channelsResponse = await fetch('/api/buffer/channels'); const channelData = await channelsResponse.json();
+  if (!channelsResponse.ok) throw new Error(channelData.error?.message || 'Connected publishing accounts are unavailable.');
+  const channels = channelData.channels || [];
+  const next = await publishReadyBatch(batch, rows(), { publish: async (row, platform, item) => {
+    const channel = channels.find(value => platformForChannel(value) === platform);
+    if (!channel) throw new Error(`No connected ${platform} account.`);
+    const dueAt = item.schedule || row.publishing?.schedule || null;
+    if (schedule && (!dueAt || Number.isNaN(Date.parse(dueAt)) || Date.parse(dueAt) <= Date.now())) throw new Error('A future Calendar schedule is required.');
+    const media = await uploadBatchVariant(item, platform); const destinationKey = `${channel.connectionId || 'legacy'}:${channel.id}`;
+    const response = await fetch('/api/publishing/posts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: item.captions[platform]?.text || '', destinations: [{ connectionId: channel.connectionId || 'legacy', channelId: channel.id }], mode: schedule ? 'customScheduled' : 'shareNow', ...(schedule ? { dueAt } : {}), mediaByDestination: { [destinationKey]: media } }) });
+    const data = await response.json(); const outcome = data.results?.[0];
+    if (!response.ok || !outcome?.success) throw new Error(outcome?.error || data.error?.message || 'Publishing failed.');
+    return { scheduled: schedule, resultId: outcome.id || outcome.postId || '' };
+  }, { onProgress: value => { activeBatch = saveBatch(value); renderBatchReview(activeBatch); } });
+  activeBatch = saveBatch(next); renderBatchReview(activeBatch); return activeBatch;
+}
 
 function render() {
   const currentRows = rows();
@@ -320,7 +454,7 @@ function render() {
     table.replaceChildren();
     summary.replaceChildren();
     details.hidden = true;
-    return;
+    return reportCalendarRender({ stored: 0, visible: 0, mounted: 0, filtered: false, error: '' });
   }
 
   const info = calendarSummary(
@@ -358,16 +492,54 @@ function render() {
     button.disabled = queue.running;
   });
 
-  libraryFolder.replaceChildren(new Option('All folders', '')); library.folders.forEach(folder => libraryFolder.add(new Option(folder.name, folder.id)));
-  const date = libraryDate.value; const query = librarySearch.value.toLowerCase();
-  let visible = currentRows.filter(row => date === 'archived' ? row.archived : !row.archived).filter(row => !libraryStatus.value || row.status === libraryStatus.value).filter(row => !libraryFormat.value || (row.contentFormat || 'single-image') === libraryFormat.value).filter(row => !libraryFolder.value || row.folderId === libraryFolder.value).filter(row => !query || `${row.headline} ${row.supportingCopy || ''} ${library.folders.find(folder => folder.id === row.folderId)?.name || ''}`.toLowerCase().includes(query)).filter(row => !date || date === 'archived' || date === 'today' && row.date === localDateKey() || date === 'upcoming' && row.date > localDateKey() || date === 'past' && row.date < localDateKey());
-  if (!query && !libraryStatus.value && !libraryFormat.value && !libraryFolder.value && !date) { const groups = groupContentRows(currentRows, localDateKey()); visible = [...groups.today, ...groups.upcoming, ...groups.library, ...groups.todayCompleted]; contentGroup.textContent = groups.today.length ? `Today — Needs Attention · ${groups.today.length} item${groups.today.length === 1 ? '' : 's'}` : 'No posts need attention today.'; } else contentGroup.textContent = `${visible.length} matching content item${visible.length === 1 ? '' : 's'}.`;
-  table.replaceChildren(...visible.map(rowElement));
-  folderList.replaceChildren(...library.folders.map(folder => { const item = document.createElement('span'); item.textContent = folder.name; const rename = document.createElement('button'); rename.textContent = 'Rename'; rename.onclick = () => { const name = prompt('Folder name:', folder.name); if (name) { renameFolder(folder.id, name); render(); } }; const remove = document.createElement('button'); remove.textContent = 'Delete'; remove.onclick = () => { if (confirm(`Delete ${folder.name}? Content will become Unfiled.`)) { saveCalendar(deleteFolder(folder.id, rows())); render(); } }; item.append(rename, remove); return item; }));
+  const activeFolderId = libraryFolder.value;
+  libraryFolder.replaceChildren(new Option('All folders', '')); library.folders.forEach(folder => libraryFolder.add(new Option(folder.name, folder.id))); libraryFolder.value = [...libraryFolder.options].some(option => option.value === activeFolderId) ? activeFolderId : '';
+  const visible = visibleCalendarRows(currentRows, library);
+  if (!librarySearch.value && !libraryStatus.value && !libraryFormat.value && !libraryFolder.value && !libraryDate.value) {
+    const groups = groupContentRows(currentRows, localDateKey());
+    contentGroup.textContent = groups.today.length ? `Today — Needs Attention · ${groups.today.length} item${groups.today.length === 1 ? '' : 's'}` : 'No posts need attention today.';
+  } else { const activeFolder = library.folders.find(folder => folder.id === libraryFolder.value); contentGroup.textContent = activeFolder ? `${activeFolder.name} · ${visible.length} post${visible.length === 1 ? '' : 's'}.` : `${visible.length} matching content item${visible.length === 1 ? '' : 's'}.`; }
+  const filtersActive = Boolean(librarySearch.value || libraryStatus.value || libraryFormat.value || libraryFolder.value || libraryDate.value);
+  renderBulkActions(visible);
+  try {
+    table.replaceChildren(...visible.map(rowElement));
+  } catch (error) {
+    const message = 'Saved Calendar posts could not be rendered. Reload the page; your imported data has not been removed.';
+    const cell = document.createElement('td');
+    cell.colSpan = 7;
+    cell.textContent = message;
+    const failed = document.createElement('tr');
+    failed.append(cell);
+    table.replaceChildren(failed);
+    calendarStatus.textContent = message;
+    console.error('[Calendar render] Row rendering failed.', error);
+    return reportCalendarRender({ stored: currentRows.length, visible: visible.length, mounted: 0, filtered: filtersActive, error: 'ROW_RENDER_FAILED' });
+  }
+  if (!visible.length) {
+    const cell = document.createElement('td');
+    cell.colSpan = 7;
+    cell.textContent = filtersActive ? 'No posts match the current filters. ' : 'No active posts are available.';
+    if (filtersActive) {
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.textContent = 'Reset Filters';
+      reset.addEventListener('click', () => {
+        librarySearch.value = ''; libraryStatus.value = ''; libraryFormat.value = ''; libraryDate.value = ''; libraryFolder.value = '';
+        render();
+      });
+      cell.append(reset);
+    }
+    const emptyRow = document.createElement('tr');
+    emptyRow.append(cell);
+    table.replaceChildren(emptyRow);
+  }
+  const allFolders = document.createElement('button'); allFolders.type = 'button'; allFolders.textContent = `← All folders (${currentRows.length})`; allFolders.className = !libraryFolder.value ? 'active' : ''; allFolders.onclick = () => setActiveFolder('');
+  folderList.replaceChildren(allFolders, ...library.folders.map(folder => { const item = document.createElement('span'); const open = document.createElement('button'); open.type = 'button'; open.textContent = `${folder.name} (${currentRows.filter(row => row.folderId === folder.id).length})`; open.className = libraryFolder.value === folder.id ? 'active' : ''; open.onclick = () => setActiveFolder(folder.id); const rename = document.createElement('button'); rename.textContent = 'Rename'; rename.onclick = () => { const name = prompt('Folder name:', folder.name); if (name) { renameFolder(folder.id, name); render(); } }; const remove = document.createElement('button'); remove.textContent = 'Delete'; remove.onclick = () => { if (confirm(`Delete ${folder.name}? Content will become Unfiled.`)) { saveCalendar(deleteFolder(folder.id, rows())); setActiveFolder(''); } }; item.append(open, rename, remove); return item; }));
 
   renderDetails(
     currentRows.find(row => row.id === detailId)
   );
+  return reportCalendarRender({ stored: currentRows.length, visible: visible.length, mounted: visible.length, filtered: filtersActive, error: '' });
 }
 
 function closeActionMenus(except) {
@@ -451,6 +623,7 @@ function rowElement(row) {
     row.contentFormat === 'carousel' ? 'Carousel' : row.contentFormat === 'multi-page' ? 'Multi-Page' : row.contentFormat === 'ai_designer' ? 'AI Designer' : row.contentFormat === 'reel' ? 'Reel' : row.contentFormat === 'auto' ? 'Auto' : 'Single';
 
   format.append(formatBadge);
+  if (row.logoVisibility && row.logoVisibility !== 'default') { const logoState = document.createElement('small'); logoState.textContent = row.logoVisibility === 'hidden' ? 'Logo: Hidden' : `Logo: ${row.logoPlacement === 'auto' || !row.logoPlacement ? 'Auto' : human(row.logoPlacement)}`; format.append(logoState); }
   if (row.folderId) { const folder = loadContentLibrary().folders.find(item => item.id === row.folderId); if (folder) { const badge = document.createElement('small'); badge.textContent = folder.name; format.append(badge); } }
 
   const state = document.createElement('td');
@@ -472,7 +645,7 @@ function rowElement(row) {
   primary.type = 'button'; primary.className = 'calendar-mobile-primary';
   if (row.contentFormat === 'reel' && ['reel-ready', 'generated'].includes(value)) { primary.textContent = value === 'generated' ? 'Review Reel' : 'Open Reel'; primary.onclick = () => openCalendarReel(row); }
   else if (value === 'generated') { primary.textContent = 'Review'; primary.onclick = () => { openReview(row); document.dispatchEvent(new Event('navigate:review')); }; }
-  else if (value === 'failed' || value === 'stale') { primary.textContent = 'Retry'; primary.onclick = () => runCalendarQueue(new Set([row.id]), 'Selected'); }
+  else if (value === 'failed' || value === 'stale' || value === 'partial') { primary.textContent = 'Retry'; primary.onclick = () => runCalendarQueue(new Set([row.id]), 'Selected'); }
   else if (value === 'ready') { primary.textContent = 'Generate'; primary.onclick = () => runCalendarQueue(new Set([row.id]), 'Selected'); }
   else { primary.textContent = 'Edit'; primary.onclick = () => document.dispatchEvent(new CustomEvent('calendar:edit', { detail: { id: row.id, context: { source: 'CALENDAR', calendarItemId: row.id, contentType: row.contentFormat || 'single-image', resultRef: row.resultRef || '', designMode: row.carousel?.designMode || row.multiPage?.designMode || 'native', pageOrSlideIndex: 0, returnDestination: 'CALENDAR', row } } })); }
 
@@ -697,6 +870,8 @@ document.addEventListener(
       );
     }
 
+    for (const id of event.detail?.removedIds || []) selectedIds.delete(id);
+
     if (
       event.detail?.removedId &&
       event.detail?.resultRef
@@ -719,6 +894,14 @@ document.addEventListener(
       selectedIds = new Set();
     }
 
+    if (event.detail?.resetFilters) {
+      librarySearch.value = '';
+      libraryStatus.value = '';
+      libraryFormat.value = '';
+      libraryDate.value = '';
+      libraryFolder.value = '';
+    }
+
     if (
       event.detail?.closeDetails ||
       event.detail?.removedId === detailId
@@ -730,10 +913,50 @@ document.addEventListener(
   }
 );
 
+function openBulkEditor() {
+  const selected = getSelectedRowsInOrderForCalendar();
+  if (!selected.length) return;
+  bulkEditorSummary.textContent = `${selected.length} selected post${selected.length === 1 ? '' : 's'}. Mixed values are shown below; leave a field unchanged to preserve each post.`;
+  for (const [field, control] of Object.entries(bulkFields)) {
+    const state = bulkFieldValue(rows(), selectedIds, field);
+    control.value = '';
+    control.dataset.mixed = String(state.mixed);
+    control.setAttribute('aria-label', state.mixed ? `${control.closest('label')?.textContent?.trim() || field}: mixed values; no change selected` : control.closest('label')?.textContent?.trim() || field);
+    control.closest('label').dataset.mixed = state.mixed ? 'Mixed values' : state.value ? `Current: ${optionLabel(state.value)}` : 'No current value';
+  }
+  bulkEditor.showModal();
+}
+
+document.getElementById('edit-selected-calendar').addEventListener('click', openBulkEditor);
+document.getElementById('prepare-batch-publishing').addEventListener('click', async () => {
+  const selected = getSelectedRowsInOrderForCalendar();
+  if (selected.length < 2) { calendarStatus.textContent = 'Select at least two visible Calendar posts to prepare a batch.'; return; }
+  const batch = saveBatch(createBatch(rows(), selectedIds, { platforms: ['instagram', 'facebook', 'linkedin', 'x'], platformMode: 'batch' }));
+  renderBatchReview(batch); calendarStatus.textContent = `Preparing ${batch.items.length} posts with controlled concurrency…`;
+  try { const prepared = await prepareCalendarBatch(batch); const info = batchSummary(prepared); calendarStatus.textContent = `Batch complete: ${info.ready} ready, ${info.needsAttention} need attention.`; }
+  catch (error) { calendarStatus.textContent = error.message || 'Batch preparation could not start.'; }
+});
+document.getElementById('calendar-batch-close').addEventListener('click', () => { batchReview.hidden = true; });
+document.getElementById('cancel-calendar-bulk-edit').addEventListener('click', () => bulkEditor.close());
+document.getElementById('deselect-calendar').addEventListener('click', () => { selectedIds = new Set(); render(); });
+document.getElementById('delete-selected-calendar').addEventListener('click', () => document.dispatchEvent(new CustomEvent('calendar:bulk-delete', { detail: { ids: [...selectedIds] } })));
+document.getElementById('apply-calendar-bulk-edit').addEventListener('click', () => {
+  const changes = Object.fromEntries(Object.entries(bulkFields).map(([field, control]) => [field, control.value]).filter(([, value]) => value));
+  const selected = new Set(selectedIds);
+  if (!Object.keys(changes).length) { bulkEditor.close(); return; }
+  saveCalendar(bulkEditCalendarRows(rows(), selected, changes));
+  calendarStatus.textContent = `Updated ${selected.size} selected post${selected.size === 1 ? '' : 's'}.`;
+  bulkEditor.close();
+  document.dispatchEvent(new CustomEvent('calendar:changed'));
+});
+
 document
   .getElementById('select-all-calendar')
   .addEventListener('click', () => {
-    selectedIds = selectAllRows(rows());
+    const visible = visibleCalendarRows(rows());
+    const visibleIds = new Set(visible.map(row => row.id));
+    const allVisibleSelected = visible.length > 0 && visible.every(row => selectedIds.has(row.id));
+    selectedIds = allVisibleSelected ? new Set([...selectedIds].filter(id => !visibleIds.has(id))) : new Set([...selectedIds, ...visibleIds]);
     render();
   });
 
@@ -1503,6 +1726,12 @@ async function runCalendarQueue(
                   reelProjectId: design.reelProjectId,
                   reelPlan: design.reelPlan,
                   reelTotalDuration: design.reelTotalDuration
+                } : {}),
+                ...(design?.carouselProject ? {
+                  carousel: design.carousel,
+                  carouselProject: design.carouselProject,
+                  carouselProjectId: design.carouselProject.id,
+                  carouselProgress: `${design.carouselProject.slides.filter(slide => slide.visualStatus === 'ready').length}/${design.carouselProject.slides.length}`
                 } : {}),
                 resultRef:
                   resultRef ||

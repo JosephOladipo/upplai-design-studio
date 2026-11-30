@@ -21,7 +21,7 @@ test('Full AI safe frame scales from the 1080 by 1350 target', () => {
   assert.deepEqual(proportionalSafeFrame(540, 675), { top: 40, bottom: 40, left: 38, right: 38 });
 });
 
-test('strict bright canvas policy keeps a failed background diagnostic visible', () => {
+test('policy background diagnostics remain visible without rejecting safe typography', () => {
   const result = normalizeArtworkAssessment({ backgroundCanvas: 'fail', typographyWithinSafeFrame: true, criticalTextPresent: true }, 'custom');
   assert.equal(result.accepted, true);
   assert.equal(result.backgroundAccepted, false);
@@ -45,7 +45,7 @@ test('default Full AI validates the returned PNG and performs one corrective ret
   assert.match(calls.images[1].prompt, /CORRECTIVE REGENERATION/);
   assert.match(calls.images[0].prompt, /ESSENTIAL HEADLINE/);
   assert.match(calls.assessments[0].instructions, /Supporting copy and CTA are optional/);
-  assert.equal(calls.images[0].background, 'transparent');
+  assert.equal(calls.images[0].background, 'opaque');
 });
 
 test('Full AI keeps the essential headline gate while excluding optional copy from the vision gate', async () => {

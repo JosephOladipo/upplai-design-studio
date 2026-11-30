@@ -19,8 +19,8 @@ const client = calls => ({ images: {
   edit: async input => { calls.push(input); return { data: [{ b64_json: png }] }; }
 }, responses: { create: async () => ({ output_text: JSON.stringify({ backgroundCanvas: 'pass', typographyWithinSafeFrame: true, criticalTextPresent: true }) }) } });
 
-test('all five format presets have the requested dimensions', () => {
-  assert.deepEqual(formatPresets.map(({ id, width, height }) => [id, width, height]), [['portrait',1080,1350],['square',1080,1080],['story',1080,1920],['landscape',1920,1080],['linkedin',1200,627]]);
+test('central format presets have the requested dimensions', () => {
+  assert.deepEqual(formatPresets.map(({ id, width, height }) => [id, width, height]), [['square',1080,1080],['portrait',1080,1350],['tall-portrait',1080,1440],['story',1080,1920],['reel',1080,1920],['landscape',1920,1080],['linkedin',1200,627]]);
   for (const preset of formatPresets) assert.deepEqual(normalizeFormat(preset.id), preset);
 });
 test('custom sizes reject zero, negatives, decimals, excessive dimensions and extreme ratios', () => {
@@ -67,8 +67,8 @@ test('final Full AI reformat request retains approved context and prohibits bake
     assert.match(prompt,/Preserve ALL approved wording exactly/);
     assert.doesNotMatch(prompt,/Create a complete flattened 4:5|OPTIONAL supporting copy|OPTIONAL CTA/);
     assert.match(prompt,/DO NOT generate any logo, brand mark, wordmark/);
-    assert.match(prompt,/Never imitate, redraw, approximate or invent the Upplai logo/);
-    assert.match(prompt,/native logo system/);
+    assert.match(prompt,/Never imitate, redraw or invent a brand logo/);
+    assert.match(prompt,/selected brand’s real logo as a separate native object/);
   }
 });
 test('visual generation and both refinement modes receive the shared final logo prohibition', async () => {
@@ -82,7 +82,7 @@ test('visual generation and both refinement modes receive the shared final logo 
 });
 test('design director policy preserves normal requested brand-name copy', async () => {
   let request;
-  await createDesignPlan({config,input:copy,client:{responses:{create:async value=>{request=value;return {status:'completed',output_text:JSON.stringify(plan)};}}}});
+  await createDesignPlan({config:{...config,designContextTokens:1050000},input:copy,client:{responses:{create:async value=>{request=value;return {status:'completed',output_text:JSON.stringify(plan)};}}}});
   assert.match(request.instructions,/Preserve legitimate user-requested normal copy/);
   assert.match(request.instructions,/Logo On AND Logo Off/);
 });
@@ -91,7 +91,7 @@ test('format versions preserve rendered originals and keep the existing editor a
   assert.match(ui,/versions\.push\(snapshot\('Original'\)\)/);
   assert.match(ui,/original\.preview\.cloneNode\(true\)/);
   assert.match(ui,/adapter\.restore\(versions\[next\]\)/);
-  assert.match(app,/preview\.querySelector\('#preview-logo'\)\.hidden = value\.logo === 'off' \|\| !logoData/);
+  assert.match(app,/preview\.querySelector\('#preview-logo'\)\.hidden = value\.logo === 'off' \|\| brand\.logoPreference === 'none'/);
   assert.match(editor,/\['logo', preview\.querySelector\('#preview-logo'\), 'logo', 'Logo'\]/);
   assert.match(editor,/node\.dataset\.editorResizable = 'true'/);
   assert.match(html,/id="logo"/); assert.match(html,/id="create-reel-from-design"/);

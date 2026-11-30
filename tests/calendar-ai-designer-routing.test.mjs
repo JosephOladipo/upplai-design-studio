@@ -67,7 +67,8 @@ test('Calendar browser routing calls the shared planner, retains a safe plan, an
   assert.match(client, /aiRequest\('ai-designer-plan', aiDesignerPlannerInput\(row\)\)/);
   assert.match(client, /retainedAiDesignerPlan/);
   assert.match(client, /generateCalendarDesign\(input\)/);
-  assert.match(client, /generateCarouselDesign\(carouselFromAiDesignerPlan\(plan\)\)/);
+  assert.match(client, /generateCarouselStudio\(\{/);
+  assert.match(client, /designMode: plan\.textMode === 'full_ai' \? 'full-ai-artwork' : 'ai-assisted'/);
   assert.match(client, /generateMultiPageDesign\(multiPageFromAiDesignerPlan\(plan\)\)/);
   assert.match(client, /publishingCalendarResult\(row\)/);
   assert.match(client, /AI Designer plan/);

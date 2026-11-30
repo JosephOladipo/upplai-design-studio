@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateCaptionOptions, generateAltText, normalizeAssistantInput } from '../src/content-assistant.mjs';
+import { generateCaptionOptions, generateAltText, normalizeAssistantInput, captionText } from '../src/content-assistant.mjs';
 import { publishPosts } from '../src/buffer-publish.mjs';
 import { createRequire } from 'node:module';
 
@@ -20,6 +20,19 @@ test('caption assistant batches exactly three alternatives for each selected pla
   assert.equal(result.platformCaptions.facebook.length, 3);
 });
 
+test('caption length materially changes grounded output and never leaks slug metadata', async () => {
+  const detailed = { ...input, sourceCaption: 'Help early-career professionals prepare for interviews by researching the company, choosing one relevant example, and explaining their contribution clearly.', instruction: 'Speak to graduates applying for their first role. Encourage one practical action today without promising outcomes.', context: { ...input.context, supportingCopy: 'A focused preparation routine makes it easier to speak with clarity about skills, examples, and the value you can bring.', objective: 'Encourage candidates to save the post and practise one answer.', cta: 'Save this for your next interview practice session.' } };
+  const short = await generateCaptionOptions({ config, input: { ...detailed, controls: { ...detailed.controls, length: 'short' } } });
+  const medium = await generateCaptionOptions({ config, input: { ...detailed, controls: { ...detailed.controls, length: 'medium' } } });
+  const long = await generateCaptionOptions({ config, input: { ...detailed, controls: { ...detailed.controls, length: 'long' } } });
+  const words = text => text.trim().split(/\s+/).length;
+  assert.ok(words(short.options[0].text) < words(medium.options[0].text));
+  assert.ok(words(medium.options[0].text) < words(long.options[0].text));
+  assert.ok(long.options.every(option => words(option.text) >= 55));
+  assert.ok([...short.options, ...medium.options, ...long.options].every(option => !/\bslug\s*:/i.test(option.text)));
+  assert.equal(captionText('Useful copy\nSlug: internal-post-title\nMore useful copy'), 'Useful copy\n\nMore useful copy');
+});
+
 test('carousel alt text retains slide order and uses per-slide context', async () => {
   const result = await generateAltText({ config, input: { ...input, context: { ...input.context, carousel: { title: 'Career guide', slides: [{ headline: 'Prepare', body: 'Research the company.' }, { headline: 'Practice', body: 'Rehearse concise answers.' }] } } } });
   assert.equal(result.slideAltText.length, 2);
@@ -36,11 +49,13 @@ test('assistant input strips excessive and malformed values safely', () => {
 
 test('live caption requests send attached media as vision input and retain structured context', async () => {
   let request;
-  const client = { responses: { create: async value => { request = value; return { output_text: JSON.stringify({ options: [{ id: 'concise', label: 'Concise', text: 'Visible post.' }, { id: 'value-driven', label: 'Value', text: 'Visible post value.' }, { id: 'conversational', label: 'Conversation', text: 'Visible post conversation.' }] }) }; } } };
+  const client = { responses: { create: async value => { request = value; return { output_text: JSON.stringify({ options: [{ id: 'concise', label: 'Concise', text: 'Visible post with a clear practical message.' }, { id: 'value-driven', label: 'Value', text: 'Visible post shares a useful practical message today.' }, { id: 'conversational', label: 'Conversation', text: 'Visible post invites a practical conversation today.' }] }) }; } } };
   await generateCaptionOptions({ config: { mockMode: false, designModel: 'test' }, client, input: { ...input, media: { kind: 'images', images: ['data:image/png;base64,aGVsbG8='] } } });
   assert.equal(request.input[0].content[1].type, 'input_image');
   assert.match(request.input[0].content[0].text, /Interview preparation/);
   assert.match(request.instructions, /primary source of truth/);
+  assert.match(request.instructions, /SHORT/);
+  assert.match(request.instructions, /Do not output a slug/);
   assert.match(request.input[0].content[0].text, /^Return the result as valid JSON only\./);
   assert.deepEqual(request.text, { format: { type: 'json_object' } });
 });

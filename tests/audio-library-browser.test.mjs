@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+const require=createRequire(import.meta.url);
+let chromium;
+try { ({ chromium } = require(process.env.UPPLAI_PLAYWRIGHT_MODULE || 'playwright')); } catch {}
+function wav(){const rate=16000,n=rate*4,b=Buffer.alloc(44+n*2);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(rate,24);b.writeUInt32LE(rate*2,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(n*2,40);for(let i=0;i<n;i++)b.writeInt16LE(Math.round(Math.sin(i*2*Math.PI*440/rate)*16000),44+i*2);return b;}
+test('browser library lifecycle, IndexedDB recovery, Reel reuse, audible MP4 and responsive layout',{skip:!chromium ? 'Install Playwright or set UPPLAI_PLAYWRIGHT_MODULE to run browser coverage' : false,timeout:90000},async()=>{
+  process.env.OPENAI_MOCK_MODE='true';const app=require('../server.js'),server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+  let browser;
+  try{
+    browser=await chromium.launch({channel:process.env.UPPLAI_BROWSER_CHANNEL || 'msedge',headless:true,args:['--autoplay-policy=no-user-gesture-required']});const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(10000);
+    const base=`http://127.0.0.1:${server.address().port}`;await page.goto(base);await page.locator('#nav-audio').click();
+    await page.locator('#audio-library-upload').setInputFiles({name:'bad.wav',mimeType:'audio/wav',buffer:Buffer.from('invalid')});await page.waitForFunction(()=>document.getElementById('audio-library-status').textContent.includes('damaged'));
+    await page.locator('#audio-library-upload').setInputFiles({name:'tone.wav',mimeType:'audio/wav',buffer:wav()});await page.getByText('tone.wav',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Preview',exact:true}).click();await page.waitForFunction(()=>document.getElementById('audio-library-preview').currentTime>0);
+    page.once('dialog',d=>d.accept('Library tone'));await page.getByRole('button',{name:'Rename',exact:true}).click();await page.locator('#audio-library-list').getByText('Library tone',{exact:true}).waitFor();await page.locator('.audio-library-actions select').selectOption('Sound Effects');
+    await page.locator('#audio-library-search').fill('no match');await page.getByText('No audio found.',{exact:false}).waitFor();await page.locator('#audio-library-search').fill('Library tone');await page.locator('#audio-library-list').getByText('Library tone',{exact:true}).waitFor();
+    const downloadPromise=page.waitForEvent('download');await page.getByRole('button',{name:'Download',exact:true}).click();assert.equal((await downloadPromise).suggestedFilename(),'tone.wav');
+    await page.reload();await page.locator('#audio-library-list').getByText('Library tone',{exact:true}).waitFor();assert.match(await page.locator('#audio-library-list').textContent(),/Sound Effects/);await page.getByRole('button',{name:'Use in Reel',exact:true}).click();await page.locator('#section-reels').waitFor({state:'visible'});
+    await page.locator('#reel-add').click();await page.locator('#reel-edit-selected').click();await page.locator('#reel-duration').fill('2');await page.locator('#reel-duration').dispatchEvent('change');await page.locator('#reel-audio-volume').fill('0.5');await page.locator('#reel-audio-volume').dispatchEvent('change');
+    await page.locator('#reel-audio-offset').fill('0.5');await page.locator('#reel-audio-offset').dispatchEvent('change');await page.locator('#reel-audio-trimEnd').fill('3');await page.locator('#reel-audio-trimEnd').dispatchEvent('change');await page.locator('#reel-audio-fadeIn').fill('0.2');await page.locator('#reel-audio-fadeIn').dispatchEvent('change');
+    const ref=await page.evaluate(async()=>{const {listAudioLibraryAssets}=await import('/src/calendar-assets.js');const tracks=await listAudioLibraryAssets(),p=JSON.parse(localStorage.getItem('upplai-reel-project'));if(tracks.length!==1 || tracks[0].assetRef!==p.audio.assetRef)throw Error('Reel must reuse the catalog asset');if(/data:audio|blob:/.test(JSON.stringify(p)))throw Error('Binary URL leaked into project storage');return p.audio.assetRef;});await page.reload();await page.waitForFunction(()=>!document.getElementById('reel-play').disabled);assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('upplai-reel-project')).audio.assetRef),ref);
+    await page.locator('#reel-play').click();await page.waitForFunction(()=>Number(document.getElementById('reel-preview').dataset.audioTime)>.6);await page.locator('#reel-pause').click();
+    await page.locator('#reel-render').click();await page.waitForFunction(()=>!document.getElementById('reel-download').disabled || /unavailable|failed|no audio track|could not|did not match/i.test(document.getElementById('reel-render-status').textContent),{},{timeout:20000});
+    assert.equal(await page.locator('#reel-download').isEnabled(),true,await page.locator('#reel-render-status').textContent());
+    const rms=await page.evaluate(async()=>{const {loadReelRenderAsset}=await import('/src/calendar-assets.js');const p=JSON.parse(localStorage.getItem('upplai-reel-project'));const blob=await loadReelRenderAsset(p.render.assetRef),ctx=new AudioContext();try{const decoded=await ctx.decodeAudioData(await blob.arrayBuffer());const samples=decoded.getChannelData(0);return Math.sqrt(samples.reduce((s,x)=>s+x*x,0)/samples.length);}finally{await ctx.close();}});assert.ok(rms>.03,`Exported soundtrack must be audible, RMS=${rms}`);
+    await page.locator('#reel-choose-audio').click();
+    for(const width of [390,768,1440]){await page.setViewportSize({width,height:900});await page.evaluate(()=>document.dispatchEvent(new CustomEvent('navigate:workspace',{detail:{workspace:'audio'}})));assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`Audio layout overflows at ${width}`);assert.equal(await page.locator('#section-create').isVisible(),false);await page.screenshot({path:join(tmpdir(),`upplai-audio-${width}.png`)});}
+    page.once('dialog',d=>d.dismiss());await page.getByRole('button',{name:'Delete',exact:true}).click();await page.locator('#audio-library-list').getByText('Library tone',{exact:true}).waitFor();page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Delete',exact:true}).click();await page.getByText('No audio found.',{exact:false}).waitFor();
+    await page.locator('#nav-reels').click();await page.reload();await page.waitForFunction(()=>!document.getElementById('reel-play').disabled);await page.locator('#reel-play').click();await page.waitForFunction(()=>document.getElementById('reel-preview').dataset.audioPaused==='false');await page.locator('#reel-pause').click();
+
+    await page.setViewportSize({width:390,height:900});await page.locator('#mobile-more-toggle').click();await page.locator('#mobile-more-menu [data-mobile-workspace=audio]').click();assert.equal(await page.locator('#section-audio').isVisible(),true);
+    await page.evaluate(async()=>{const {removeCalendarAsset}=await import('/src/calendar-assets.js');await removeCalendarAsset(JSON.parse(localStorage.getItem('upplai-reel-project')).audio.assetRef);});await page.evaluate(()=>document.dispatchEvent(new CustomEvent('navigate:reels')));await page.reload();await page.waitForFunction(()=>document.getElementById('reel-playback-status').textContent.includes('soundtrack is missing'));assert.equal(await page.locator('#reel-play').isDisabled(),true);
+    assert.deepEqual(errors,[]);
+  }finally{await browser?.close();await new Promise(r=>server.close(r));}
+});

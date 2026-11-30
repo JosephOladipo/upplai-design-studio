@@ -1,3 +1,4 @@
+import { setupInstructionEditor, instructionText } from './instruction-limits.js';
 import {
   typography,
   typographyLabels,
@@ -5,6 +6,7 @@ import {
 } from './typography.js';
 
 import { brand } from './brand.js';
+import { logoGenerationInstruction } from './logo-settings.mjs';
 import { loadSavedDesignPrompts, saveDesignPrompt, deleteDesignPrompt, renameDesignPrompt, duplicateDesignPrompt } from './saved-design-prompts.js';
 
 import {
@@ -122,17 +124,17 @@ export function setupAIControls() {
   ]);
   const promptLibrary = document.createElement('div');
   promptLibrary.id = 'ai-prompt-library';
-  promptLibrary.innerHTML = `<label for="aiDesignPrompt">Design Prompt / Creative Direction</label><textarea id="aiDesignPrompt" name="aiDesignPrompt" rows="3" maxlength="1200" placeholder="Describe how you want the design to look..."></textarea><label for="aiSavedPrompt">Saved Prompts</label><div class="ai-prompt-actions"><select id="aiSavedPrompt"><option value="">Select saved prompt...</option></select><button id="aiSavePrompt" type="button">Save</button><button id="aiRenamePrompt" type="button">Rename</button><button id="aiDuplicatePrompt" type="button">Duplicate</button><button id="aiDeletePrompt" type="button">Delete</button></div>`;
+  promptLibrary.innerHTML = `<label for="aiDesignPrompt">Design Prompt / Creative Direction</label><textarea id="aiDesignPrompt" name="aiDesignPrompt" rows="8" maxlength="50000" placeholder="Describe how you want the design to look..."></textarea><label for="aiSavedPrompt">Saved Prompts</label><div class="ai-prompt-actions"><select id="aiSavedPrompt"><option value="">Select saved prompt...</option></select><button id="aiSavePrompt" type="button">Save</button><button id="aiRenamePrompt" type="button">Rename</button><button id="aiDuplicatePrompt" type="button">Duplicate</button><button id="aiDeletePrompt" type="button">Delete</button></div>`;
   panel.append(promptLibrary);  const iteration = document.createElement('section');
   iteration.id = 'ai-iteration';
   iteration.hidden = true;
   iteration.innerHTML = `<details id="ai-generation-info"><summary>Generation Info</summary><p id="ai-generation-info-content"></p></details><label for="ai-refinement-instruction">Refine this design</label><textarea id="ai-refinement-instruction" rows="3" maxlength="1200" placeholder="Describe the visual change you want..."></textarea><div class="ai-prompt-actions"><button id="ai-refine-current" type="button">Refine Current</button><button id="ai-try-another-version" type="button">Try Another Version</button></div><div id="ai-generation-history" aria-live="polite"></div>`;
   panel.append(iteration);
-  const prompt = promptLibrary.querySelector('#aiDesignPrompt'); const saved = promptLibrary.querySelector('#aiSavedPrompt');
+  const prompt = promptLibrary.querySelector('#aiDesignPrompt'); const saved = promptLibrary.querySelector('#aiSavedPrompt'); setupInstructionEditor(prompt);
   const refreshPrompts = () => { const selected = saved.value; saved.replaceChildren(new Option('Select saved prompt...', '')); loadSavedDesignPrompts().forEach(item => saved.add(new Option(item.name, item.id))); saved.value = selected; };
   refreshPrompts();
-  saved.addEventListener('change', () => { const item = loadSavedDesignPrompts().find(entry => entry.id === saved.value); if (item) prompt.value = item.prompt; });
-  promptLibrary.querySelector('#aiSavePrompt').addEventListener('click', () => { if (!prompt.value.trim()) { prompt.focus(); return; } const name = window.prompt('Prompt name:'); if (!name) return; saveDesignPrompt(name, prompt.value); refreshPrompts(); saved.value = loadSavedDesignPrompts().at(-1)?.id || ''; });
+  saved.addEventListener('change', () => { const item = loadSavedDesignPrompts().find(entry => entry.id === saved.value); if (item) { prompt.value = item.prompt; prompt.dispatchEvent(new Event('input', { bubbles: true })); } });
+  promptLibrary.querySelector('#aiSavePrompt').addEventListener('click', () => { if (!prompt.value.trim()) { prompt.focus(); return; } const name = window.prompt('Prompt name:'); if (!name) return; try { saveDesignPrompt(name, prompt.value); } catch(error) { alert(`Prompt could not be saved: ${error.message}. Your editor text is unchanged.`); return; } refreshPrompts(); saved.value = loadSavedDesignPrompts().at(-1)?.id || ''; });
   promptLibrary.querySelector('#aiRenamePrompt').addEventListener('click', () => { const item = loadSavedDesignPrompts().find(entry => entry.id === saved.value); if (!item) return; const name = window.prompt('Prompt name:', item.name); if (!name) return; renameDesignPrompt(item.id, name); refreshPrompts(); saved.value = item.id; });
   promptLibrary.querySelector('#aiDuplicatePrompt').addEventListener('click', () => { if (!saved.value) return; const item = duplicateDesignPrompt(saved.value); refreshPrompts(); saved.value = item.id; });
   promptLibrary.querySelector('#aiDeletePrompt').addEventListener('click', () => { if (!saved.value) return; deleteDesignPrompt(saved.value); refreshPrompts(); });
@@ -334,7 +336,7 @@ export function dataUrlToFile(dataUrl, name = 'current-design.png') {
 }
 export function activeBrandContext() {
   return {
-    brandName: brand.name,
+    brandName: brand.name, brandId:brand.brandId, visualPreferences:brand.visualPreferences,
     aiInstruction: brand.aiInstruction || '',
     colors: {
       primary: brand.colors.primaryLight,
@@ -344,8 +346,8 @@ export function activeBrandContext() {
       light: brand.colors.white
     },
     fonts: {
-      heading: brand.headingFont,
-      body: brand.bodyFont
+      heading: brand.fonts.heading,
+      body: brand.fonts.body
     }
   };
 }
@@ -353,7 +355,7 @@ export function activeBrandContext() {
 export function directorInput(value) {
   const custom =
     value.aiSubject === 'custom';
-  const manualPrompt = String(value.aiDesignPrompt || '').trim();
+  const manualPrompt = instructionText(value.aiDesignPrompt || '');
 
   return {
     headline: value.headline,
@@ -373,50 +375,10 @@ export function directorInput(value) {
       value.aiComposition,
 
     customDirection:
-      manualPrompt || (custom ? value.aiDirection : ''),
+      [manualPrompt || (custom ? value.aiDirection : ''), value.logoSettings ? logoGenerationInstruction(value.logoSettings) : ''].filter(Boolean).join('\n'),
     renderMode: value.aiRenderMode === 'full-ai-artwork' ? 'full-ai-artwork' : 'visual-native-text'
   };
 }
-
-const backgroundLuminance = (red, green, blue) => .2126 * red + .7152 * green + .0722 * blue;
-
-// Only remove a low-chroma backdrop that is connected to the edge. This is not
-// a global gray replacement, so isolated gray type, anti-aliasing, objects and
-// local shadows remain part of the artwork.
-export function clearEdgeConnectedNeutralBackdrop(data, width, height) {
-  if (!data || !width || !height) return { clearedPixels: 0, opaquePixels: 0 };
-  const offset = index => index * 4;
-  const edgeLuminances = [];
-  const neutralEdge = index => {
-    const at = offset(index); const red = data[at]; const green = data[at + 1]; const blue = data[at + 2];
-    if (data[at + 3] > 0 && Math.max(red, green, blue) - Math.min(red, green, blue) <= 28) edgeLuminances.push(backgroundLuminance(red, green, blue));
-  };
-  for (let x = 0; x < width; x += 1) { neutralEdge(x); neutralEdge((height - 1) * width + x); }
-  for (let y = 1; y < height - 1; y += 1) { neutralEdge(y * width); neutralEdge(y * width + width - 1); }
-  if (!edgeLuminances.length) return { clearedPixels: 0, opaquePixels: 0 };
-  edgeLuminances.sort((left, right) => left - right);
-  const minimumLuminance = Math.max(128, edgeLuminances[Math.floor(edgeLuminances.length / 2)] - 52);
-  const total = width * height; const visited = new Uint8Array(total); const queue = new Int32Array(total);
-  let head = 0; let tail = 0;
-  const opaquePixels = Array.from({ length: total }, (_, index) => data[offset(index) + 3] > 0 ? 1 : 0).reduce((sum, value) => sum + value, 0);
-  const accepts = (index, parent = -1) => {
-    const at = offset(index); const red = data[at]; const green = data[at + 1]; const blue = data[at + 2];
-    if (!data[at + 3] || Math.max(red, green, blue) - Math.min(red, green, blue) > 28 || backgroundLuminance(red, green, blue) < minimumLuminance) return false;
-    if (parent < 0) return true;
-    const prior = offset(parent);
-    return Math.abs(red - data[prior]) <= 18 && Math.abs(green - data[prior + 1]) <= 18 && Math.abs(blue - data[prior + 2]) <= 18;
-  };
-  const add = (index, parent) => { if (!visited[index] && accepts(index, parent)) { visited[index] = 1; queue[tail++] = index; } };
-  for (let x = 0; x < width; x += 1) { add(x, -1); add((height - 1) * width + x, -1); }
-  for (let y = 1; y < height - 1; y += 1) { add(y * width, -1); add(y * width + width - 1, -1); }
-  while (head < tail) {
-    const current = queue[head++]; const x = current % width; const y = Math.floor(current / width);
-    if (x) add(current - 1, current); if (x + 1 < width) add(current + 1, current); if (y) add(current - width, current); if (y + 1 < height) add(current + width, current);
-  }
-  for (let index = 0; index < tail; index += 1) data[offset(queue[index]) + 3] = 0;
-  return { clearedPixels: tail, opaquePixels };
-}
-
 
 export async function prepareAIImage(result) {
   if (
@@ -474,29 +436,10 @@ if (!context) {
   );
 }
 
-  let cleanup = { clearedPixels: 0, opaquePixels: 0 };
-  if (result.fullArtwork && result.backgroundPolicy === 'white') {
-    const source = document.createElement('canvas');
-    source.width = image.naturalWidth;
-    source.height = image.naturalHeight;
-    const sourceContext = source.getContext('2d', { willReadFrequently: true });
-    if (!sourceContext) throw new Error('Image background cleanup is unavailable in this browser.');
-    sourceContext.drawImage(image, 0, 0);
-    const sourcePixels = sourceContext.getImageData(0, 0, source.width, source.height);
-    cleanup = clearEdgeConnectedNeutralBackdrop(sourcePixels.data, source.width, source.height);
-    sourceContext.putImageData(sourcePixels, 0, 0);
-    image.src = source.toDataURL('image/png');
-    await image.decode();
-  }
-
-// Composite verified transparent content onto a deterministic pure-white canvas.
-context.fillStyle = '#FFFFFF';
-context.fillRect(
-  0,
-  0,
-  canvas.width,
-  canvas.height
-);
+  // Preserve generated pixels and transparency; no neutral-pixel removal or
+  // global canvas paint. An explicit brand matte fills only uncovered pixels.
+  const matte = result.canvasBackground || '';
+  if (/^#[0-9a-f]{6}$/i.test(matte)) { context.fillStyle=matte;context.fillRect(0,0,canvas.width,canvas.height); }
 
 const scale = (result.fullArtwork ? Math.min : Math.max)(
     canvas.width / image.naturalWidth,
@@ -522,7 +465,9 @@ const scale = (result.fullArtwork ? Math.min : Math.max)(
       canvas.toDataURL('image/png'),
 
     canvas,
-    backgroundCleanup: cleanup,
+    canvasBackground: result.canvasBackground || '',
+    brandContext: result.brandContext || null,
+    artworkAcceptance: result.artworkAcceptance || null,
     fullArtwork: result.fullArtwork === true,
     targetCanvas: result.targetCanvas || null,
     backgroundPolicy: result.backgroundPolicy || 'auto'
@@ -779,10 +724,9 @@ export function applyAIStyle(
   const plan =
     validatePlan(design.plan);
 
-  // Full AI default-white output is already a complete flattened composition.
-  // It was deterministically cleaned and composited before reaching this point,
-  // so a browser readability overlay would incorrectly tint its white canvas.
-  if (design.fullArtwork === true && design.backgroundPolicy === 'white') {
+  // Full artwork already contains its own typography, color and lighting.
+  // Never apply native-text readability overlays to generated artwork.
+  if (design.fullArtwork === true) {
     preview.style.background = `url("${design.image}") center / cover no-repeat`;
     preview.dataset.readability = 'full-artwork';
     return '';

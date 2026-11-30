@@ -9,7 +9,7 @@ test('Reel browser renderer modules and existing AI endpoints are available', as
   try {
     await new Promise(resolve => server.once('listening', resolve));
     const base = `http://127.0.0.1:${server.address().port}`;
-    for (const name of ['reel-timeline.js','reel-canvas.js','reel-media.js','reel-renderer.js']) {
+    for (const name of ['reel-timeline.js','reel-canvas.js','reel-media.js','reel-renderer.js','reel-music-library.mjs']) {
       const response = await fetch(`${base}/src/${name}`); assert.equal(response.status, 200); assert.match(response.headers.get('content-type'), /javascript/);
     }
     const request = (path, body) => fetch(base + path, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});

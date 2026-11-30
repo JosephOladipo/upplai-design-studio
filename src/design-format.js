@@ -1,8 +1,10 @@
 // Shared sizing/recomposition rules; AI calls remain in the existing pipeline.
 export const formatPresets = Object.freeze([
+  { id: 'square', label: 'Square Post', width: 1080, height: 1080 },
   { id: 'portrait', label: 'Portrait Post', width: 1080, height: 1350 },
-  { id: 'square', label: 'Square', width: 1080, height: 1080 },
-  { id: 'story', label: 'Story / Reel', width: 1080, height: 1920 },
+  { id: 'tall-portrait', label: 'Tall Portrait', width: 1080, height: 1440 },
+  { id: 'story', label: 'Story', width: 1080, height: 1920 },
+  { id: 'reel', label: 'Reel / Short Video', width: 1080, height: 1920 },
   { id: 'landscape', label: 'Landscape', width: 1920, height: 1080 },
   { id: 'linkedin', label: 'LinkedIn Landscape', width: 1200, height: 627 }
 ]);

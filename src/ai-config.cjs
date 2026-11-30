@@ -7,6 +7,7 @@ function readConfig(env = process.env) {
     apiKey: env.OPENAI_API_KEY || '', mockMode: mock !== 'false',
     designModel: env.OPENAI_DESIGN_MODEL || 'gpt-5.6-luna',
     imageModel: env.OPENAI_IMAGE_MODEL || 'gpt-image-2.5-flare',
+    designContextTokens: Number(env.OPENAI_DESIGN_CONTEXT_TOKENS) || 0,
     quality, size: '1024x1536', timeout: 180000
   };
   config.error = !['true', 'false'].includes(mock) ? 'OPENAI_MOCK_MODE must be true or false.'

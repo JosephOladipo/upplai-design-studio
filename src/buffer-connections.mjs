@@ -8,9 +8,20 @@ const destinationKey = (connectionId, channelId) => `${connectionId}:${channelId
 
 export function getBufferConnections(env = process.env) {
   const raw = clean(env.BUFFER_CONNECTIONS_JSON);
+  const legacyKey = clean(env.BUFFER_API_KEY);
+  // A single current key is the canonical deployment configuration. This also
+  // prevents a retired multi-connection value from silently reviving old
+  // connections such as "Buffer A" after a key rotation.
+  if (legacyKey) return [{ id: 'legacy', name: 'Buffer', apiKey: legacyKey }];
   if (raw) {
     let parsed;
-    try { parsed = JSON.parse(raw.replace(/\r?\n/g, '')); } catch { throw new BufferError('CONFIGURATION', 'BUFFER_CONNECTIONS_JSON is not valid JSON.'); }
+    try { parsed = JSON.parse(raw.replace(/\r?\n/g, '')); }
+    catch {
+      // A malformed retired multi-connection secret must not prevent a valid
+      // current single-key deployment from connecting. Keep the multi-key
+      // configuration strict when no single key is available.
+      throw new BufferError('CONFIGURATION', 'BUFFER_CONNECTIONS_JSON is not valid JSON. Remove or correct it in the deployment environment.');
+    }
     if (!Array.isArray(parsed) || !parsed.length) throw new BufferError('CONFIGURATION', 'BUFFER_CONNECTIONS_JSON must contain at least one connection.');
     const ids = new Set();
     const connections = parsed.map((item, index) => {
@@ -22,18 +33,24 @@ export function getBufferConnections(env = process.env) {
     });
     return connections;
   }
-  if (clean(env.BUFFER_API_KEY)) return [{ id: 'legacy', name: 'Buffer', apiKey: clean(env.BUFFER_API_KEY) }];
   throw new BufferError('NOT_CONFIGURED', 'Buffer is not configured on this server.');
 }
 
 export const safeConnection = ({ id, name }, status = 'connected', channelCount = 0, error = '') => ({ id, name, status, channelCount, ...(error ? { error } : {}) });
+const connectionError = error => {
+  if (error?.code === 'AUTH') return 'Buffer rejected this API key. Check the deployed BUFFER_API_KEY.';
+  if (error?.code === 'NETWORK') return 'Could not reach Buffer. Retry shortly.';
+  if (error?.code === 'GRAPHQL') return 'Buffer rejected the channel query. Check the server diagnostic.';
+  if (error?.code === 'CONFIGURATION') return error.message;
+  return 'Buffer channel retrieval failed. Check the server diagnostic.';
+};
 
 export async function aggregateBufferChannels({ connections = getBufferConnections(), fetcher } = {}) {
   const settled = await Promise.allSettled(connections.map(async connection => ({ connection, channels: await getBufferChannels({ apiKey: connection.apiKey, fetcher }) })));
   const statuses = []; const channels = []; const duplicates = []; const seen = new Set();
   settled.forEach((result, index) => {
     const connection = connections[index];
-    if (result.status === 'rejected') { statuses.push(safeConnection(connection, 'error', 0, 'Connection error')); return; }
+    if (result.status === 'rejected') { statuses.push(safeConnection(connection, 'error', 0, connectionError(result.reason))); return; }
     const rows = result.value.channels;
     statuses.push(safeConnection(connection, 'connected', rows.length));
     rows.forEach(channel => {
@@ -76,7 +93,7 @@ export async function aggregateBufferPosts({ connections = getBufferConnections(
   const errors = []; const posts = [];
   settled.forEach((result, index) => {
     const connection = connections[index];
-    if (result.status === 'rejected') { errors.push(safeConnection(connection, 'error', 0, 'Connection error')); return; }
+    if (result.status === 'rejected') { errors.push(safeConnection(connection, 'error', 0, connectionError(result.reason))); return; }
     posts.push(...result.value.posts.map(post => ({ ...post, connectionId: connection.id, connectionName: connection.name })));
   });
   posts.sort((a, b) => new Date(a.dueAt || 0) - new Date(b.dueAt || 0));

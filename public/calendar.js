@@ -1,3 +1,4 @@
+import { setupInstructionEditor } from '/src/instruction-limits.js';
 const columns = [
   'Date',
   'Headline',
@@ -21,7 +22,7 @@ import {
   clearCalendar,
   createManualRow,
   updateManualRow,
-  deleteCalendarRow,
+  deleteCalendarRow, deleteCalendarRows,
   shouldConfirmCalendarReplacement,
   localDateKey
 } from '/src/calendar.js';
@@ -81,9 +82,12 @@ const upload = document.getElementById('calendar-csv');
 const status = document.getElementById('calendar-status');
 const importErrors = document.getElementById('calendar-import-errors');
 const empty = document.getElementById('calendar-empty');
+const workspace = document.getElementById('calendar-workspace');
 const clearButton = document.getElementById('clear-calendar');
 const addButton = document.getElementById('add-calendar-post');
 const manualForm = document.getElementById('manual-calendar-form');
+const calendarDebug = new URLSearchParams(location.search).has('calendarDebug') && ['localhost', '127.0.0.1'].includes(location.hostname);
+const reportCalendarImport = detail => { if (calendarDebug) console.debug('[Calendar import]', detail); };
 const manualErrors = document.getElementById('manual-calendar-errors');
 const manualStyle = document.getElementById('manual-style');
 const manualAi = document.getElementById('manual-ai-fields');
@@ -100,6 +104,7 @@ function updateManualFormatFields() {
   manualAi.hidden = format !== 'single-image' || manualStyle.value !== 'openai-style';
 }
 let editingId = null;
+let editReturnScrollY = null;
 for (const style of designStyles) manualStyle.add(new Option(style.name, style.id));
 const labelFor = value => value === 'auto' ? 'Auto' : value === 'none' ? 'No Main Subject' : value === '3d' ? '3D' : value[0].toUpperCase() + value.slice(1);
 const fill = (element, values) => values.forEach(value => element.add(new Option(labelFor(value), value)));
@@ -107,6 +112,7 @@ fill(document.getElementById('manual-visual-style'), visualStyles);
 fill(document.getElementById('manual-subject'), subjectTypes);
 fill(document.getElementById('manual-composition'), ['auto', ...compositions]);
 function openManualForm(row) {
+  if (row) editReturnScrollY = window.scrollY;
   editingId = row?.id ?? null;
   manualForm.reset();
   document.getElementById('manual-date').value = row?.date ?? localDateKey();
@@ -122,6 +128,9 @@ function openManualForm(row) {
   document.getElementById('manual-render-mode').value = row?.ai?.renderMode || 'visual-native-text';
   document.getElementById('manual-design-prompt').value = row?.ai?.designPrompt || '';
   document.getElementById('manual-quality').value = row?.ai?.quality ?? 'draft';
+  document.getElementById('manual-logo-visibility').value = row?.logoVisibility ?? 'default';
+  document.getElementById('manual-logo-placement').value = row?.logoPlacement ?? 'auto';
+  document.getElementById('manual-logo-placement').disabled = document.getElementById('manual-logo-visibility').value === 'hidden';
   document.getElementById('manual-raw-copy').value = row?.rawCopy ?? ''; document.getElementById('manual-creative-direction').value = row?.creativeDirection ?? ''; document.getElementById('manual-text-mode').value = row?.textMode ?? 'auto'; document.getElementById('manual-slide-count').value = row?.slideCount || ''; document.getElementById('manual-page-count').value = row?.pageCount || ''; document.getElementById('manual-reel-duration').value = row?.reelDuration || ''; document.getElementById('manual-audio-mode').value = row?.audioMode ?? ''; document.getElementById('manual-reference-usage').value = row?.referenceUsage ?? 'none';
   manualErrors.textContent = '';
   manualAi.hidden = manualStyle.value !== 'openai-style';
@@ -130,6 +139,10 @@ function openManualForm(row) {
   manualForm.hidden = false;
   manualForm.dataset.contentFormat = document.getElementById('manual-content-format').value;
   updateManualFormatFields();
+  if (row) requestAnimationFrame(() => {
+    manualForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('manual-headline').focus({ preventScroll: true });
+  });
 }
 addButton.addEventListener('click', () => openManualForm());
 document.addEventListener('calendar:edit', event => {
@@ -145,33 +158,47 @@ document.addEventListener('calendar:delete', event => {
   status.textContent = 'Post deleted from Calendar.';
   document.dispatchEvent(new CustomEvent('calendar:changed', { detail: { removedId: id, resultRef: row.resultRef } }));
 });
+document.addEventListener('calendar:bulk-delete', event => {
+  const ids = new Set(event.detail?.ids || []);
+  const existing = loadCalendar()?.rows || [];
+  const removed = existing.filter(row => ids.has(row.id));
+  if (!removed.length || !window.confirm(`Delete ${removed.length} selected post${removed.length === 1 ? '' : 's'}?`)) return;
+  saveCalendar(deleteCalendarRows(existing, ids));
+  status.textContent = `${removed.length} selected post${removed.length === 1 ? '' : 's'} deleted from Calendar.`;
+  document.dispatchEvent(new CustomEvent('calendar:changed', { detail: { removedIds: removed.map(row => row.id), resultRefs: removed.map(row => row.resultRef).filter(Boolean) } }));
+});
 manualStyle.addEventListener('change', updateManualFormatFields);
+document.getElementById('manual-logo-visibility').addEventListener('change', event => { document.getElementById('manual-logo-placement').disabled = event.target.value === 'hidden'; });
 document.getElementById('manual-content-format').addEventListener('change', event => { manualForm.dataset.contentFormat = event.target.value; updateManualFormatFields(); });
-document.getElementById('cancel-calendar-post').addEventListener('click', () => { editingId = null; manualForm.hidden = true; manualForm.reset(); });
+function returnToCalendarPosition() { if (editReturnScrollY !== null) { window.scrollTo({ top: editReturnScrollY, behavior: 'smooth' }); editReturnScrollY = null; } }
+document.getElementById('cancel-calendar-post').addEventListener('click', () => { editingId = null; manualForm.hidden = true; manualForm.reset(); returnToCalendarPosition(); });
 manualForm.addEventListener('submit', event => {
   event.preventDefault();
   const existing = loadCalendar()?.rows || [];
-  const input = { date: document.getElementById('manual-date').value, headline: document.getElementById('manual-headline').value, supportingCopy: document.getElementById('manual-copy').value, cta: document.getElementById('manual-cta').value, contentFormat: document.getElementById('manual-content-format').value, carousel: existing.find(item => item.id === editingId)?.carousel, style: manualStyle.value, visualStyle: document.getElementById('manual-visual-style').value, subjectType: document.getElementById('manual-subject').value, composition: document.getElementById('manual-composition').value, direction: document.getElementById('manual-direction').value, quality: document.getElementById('manual-quality').value, renderMode: document.getElementById('manual-render-mode').value, designPrompt: document.getElementById('manual-design-prompt').value, rawCopy: document.getElementById('manual-raw-copy').value, creativeDirection: document.getElementById('manual-creative-direction').value, textMode: document.getElementById('manual-text-mode').value, slideCount: document.getElementById('manual-slide-count').value, pageCount: document.getElementById('manual-page-count').value, reelDuration: document.getElementById('manual-reel-duration').value, audioMode: document.getElementById('manual-audio-mode').value, referenceUsage: document.getElementById('manual-reference-usage').value };
+  const input = { date: document.getElementById('manual-date').value, headline: document.getElementById('manual-headline').value, supportingCopy: document.getElementById('manual-copy').value, cta: document.getElementById('manual-cta').value, contentFormat: document.getElementById('manual-content-format').value, carousel: existing.find(item => item.id === editingId)?.carousel, style: manualStyle.value, visualStyle: document.getElementById('manual-visual-style').value, subjectType: document.getElementById('manual-subject').value, composition: document.getElementById('manual-composition').value, direction: document.getElementById('manual-direction').value, quality: document.getElementById('manual-quality').value, logoVisibility: document.getElementById('manual-logo-visibility').value, logoPlacement: document.getElementById('manual-logo-placement').value, renderMode: document.getElementById('manual-render-mode').value, designPrompt: document.getElementById('manual-design-prompt').value, rawCopy: document.getElementById('manual-raw-copy').value, creativeDirection: document.getElementById('manual-creative-direction').value, textMode: document.getElementById('manual-text-mode').value, slideCount: document.getElementById('manual-slide-count').value, pageCount: document.getElementById('manual-page-count').value, reelDuration: document.getElementById('manual-reel-duration').value, audioMode: document.getElementById('manual-audio-mode').value, referenceUsage: document.getElementById('manual-reference-usage').value };
   const index = existing.findIndex(row => row.id === editingId);
   const result = index < 0 ? createManualRow(input, existing) : updateManualRow(existing[index], input);
   if (!result.row) { manualErrors.textContent = result.errors.join(' '); return; }
   const rows = index < 0 ? [...existing, result.row] : existing.map((row, rowIndex) => rowIndex === index ? result.row : row);
-  saveCalendar(rows);
+  try { saveCalendar(rows); } catch { manualErrors.textContent = 'The post could not be saved because browser storage is full or blocked. Your Design Prompt is still in the editor. Free storage and save again before leaving this page.'; return; }
   manualForm.hidden = true; manualForm.reset();
   status.textContent = index < 0 ? 'Post added to Calendar.' : 'Post updated.';
   editingId = null;
   document.dispatchEvent(new CustomEvent('calendar:changed'));
+  returnToCalendarPosition();
 });
 
 function showSavedCalendar(calendar) {
   const count = calendar.rows.length;
   empty.hidden = true;
+  workspace.hidden = count === 0;
   clearButton.hidden = false;
   status.textContent = `Calendar loaded. ${count} post${count === 1 ? '' : 's'} ready.`;
 }
 
 function showEmptyCalendar() {
   empty.hidden = false;
+  workspace.hidden = true;
   clearButton.hidden = true;
 }
 
@@ -217,15 +244,28 @@ upload.addEventListener('change', async () => {
       return;
     }
     const calendar = saveCalendar(result.rows);
+    const persisted = loadCalendar();
+    if (!persisted || persisted.rows.length !== result.rows.length) throw new Error('PERSISTENCE_MISMATCH');
     empty.hidden = true;
+    workspace.hidden = false;
     clearButton.hidden = false;
     const changes = adjustmentSummary(result.adjustments);
     const attention = result.errors.length ? ` ${result.errors.length} row${result.errors.length === 1 ? '' : 's'} need attention.` : '';
-    status.textContent = `${calendar.rows.length} post${calendar.rows.length === 1 ? '' : 's'} imported.${changes.length ? ` ${changes.join(' · ')}.` : ''}${attention}`;
     showImportErrors(result.errors);
-    document.dispatchEvent(new CustomEvent('calendar:changed', { detail: { resetSelection: true, closeDetails: true } }));
-  } catch {
-    status.textContent = `Could not read ${file.name}. Choose a valid UTF-8 CSV file.`;
+    // An import replaces the current data set. It must also start from an
+    // unfiltered view; otherwise a prior search/status/date filter can make a
+    // successful import appear empty even though its rows were saved.
+    let rendering = null;
+    const captureRender = event => { rendering = event.detail; };
+    document.addEventListener('calendar:rendered', captureRender, { once: true });
+    document.dispatchEvent(new CustomEvent('calendar:changed', { detail: { resetSelection: true, closeDetails: true, resetFilters: true } }));
+    reportCalendarImport({ parsed: result.totalRows, normalized: result.rows.length, persisted: persisted.rows.length, visible: rendering?.visible ?? -1, mounted: rendering?.mounted ?? -1 });
+    if (!rendering || rendering.error || rendering.mounted !== result.rows.length) throw new Error('RENDER_MISMATCH');
+    status.textContent = `${calendar.rows.length} post${calendar.rows.length === 1 ? '' : 's'} imported.${changes.length ? ` ${changes.join(' · ')}.` : ''}${attention}`;
+  } catch (error) {
+    status.textContent = error?.message === 'PERSISTENCE_MISMATCH' || error?.message === 'RENDER_MISMATCH'
+      ? `The CSV was read but the Calendar could not confirm all posts were saved and displayed. Your existing Calendar has not been cleared. Reload and try again.`
+      : `Could not read ${file.name}. Choose a valid UTF-8 CSV file.`;
   }
 });
 
@@ -244,3 +284,5 @@ if (savedCalendar) showSavedCalendar(savedCalendar);
 else showEmptyCalendar();
 
 export { columns, exampleRows, escapeCell };
+
+setupInstructionEditor(document.getElementById('manual-design-prompt'));

@@ -4,6 +4,12 @@ import { ReelMedia } from './reel-media.js';
 import { createCanvasPainter } from './reel-canvas.js';
 
 export const renderSize = Object.freeze({ width: 1080, height: 1920, frameRate: 30 });
+export function reelRenderDimensions(project = {}) {
+  const width = Number(project.width) || renderSize.width, height = Number(project.height) || renderSize.height;
+  const supported = [[1080,1920],[1080,1350],[1080,1080],[1920,1080]].some(([w,h]) => w === width && h === height);
+  if (!supported) throw new Error('Choose a supported Reel format: 9:16, 4:5, 1:1, or 16:9.');
+  return { width, height };
+}
 // Require H.264/AAC MP4. Never label a WebM recording as MP4.
 export function mp4RecordingType(Recorder = globalThis.MediaRecorder) {
   if (!Recorder?.isTypeSupported) return '';
@@ -14,7 +20,7 @@ export async function assertMp4(blob) {
   const bytes = new Uint8Array(await blob.slice(0, 32).arrayBuffer());
   if (String.fromCharCode(...bytes.slice(4, 8)) !== 'ftyp') throw new Error('The recording is not a valid MP4 container.');
 }
-async function verifyVideo(blob, expectedDuration) {
+async function verifyVideo(blob, expectedDuration, expectedSize = renderSize) {
   await assertMp4(blob);
   const video = document.createElement('video'), url = URL.createObjectURL(blob);
   try {
@@ -24,30 +30,52 @@ async function verifyVideo(blob, expectedDuration) {
       video.onloadedmetadata = () => finish(); video.onerror = () => finish(new Error('This browser could not play the rendered MP4.'));
       video.preload = 'metadata'; video.src = url;
     });
-    if (video.videoWidth !== 1080 || video.videoHeight !== 1920 || !Number.isFinite(video.duration) || Math.abs(video.duration - expectedDuration) > .35) {
+    if (video.videoWidth !== expectedSize.width || video.videoHeight !== expectedSize.height || !Number.isFinite(video.duration) || Math.abs(video.duration - expectedDuration) > .35) {
       throw new Error('MP4 dimensions or duration did not match the Reel. Keep this tab visible and try again.');
     }
     return { width: video.videoWidth, height: video.videoHeight, duration: video.duration };
   } finally { video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
+}
+// Walk container boxes, never search compressed media bytes for an audio marker.
+export async function assertMp4Audio(blob) {
+  async function contains(start, end, depth = 0) {
+    if (depth > 4) return false;
+    for (let offset = start; offset + 8 <= end;) {
+      const bytes = new Uint8Array(await blob.slice(offset, offset + 32).arrayBuffer());
+      const view = new DataView(bytes.buffer);
+      let size = view.getUint32(0), header = 8;
+      if (size === 1) { if (bytes.length < 16) break; size = Number(view.getBigUint64(8)); header = 16; }
+      if (size === 0) size = end - offset;
+      if (!Number.isSafeInteger(size) || size < header || offset + size > end) break;
+      const type = String.fromCharCode(...bytes.slice(4, 8));
+      if (type === 'hdlr' && size >= header + 12 && String.fromCharCode(...bytes.slice(header + 8, header + 12)) === 'soun') return true;
+      if (['moov', 'trak', 'mdia'].includes(type) && await contains(offset + header, offset + size, depth + 1)) return true;
+      offset += size;
+    }
+    return false;
+  }
+  if (!await contains(0, blob.size)) throw new Error('The exported MP4 has no audio track. Preview the soundtrack, then render again in Chrome or Edge with AAC recording support.');
 }
 export async function renderReel(project, { onState = () => {}, signal } = {}) {
   const mimeType = mp4RecordingType();
   if (!mimeType) throw new Error('MP4 recording is unavailable in this browser. Open the app in a current Chrome or Edge browser with H.264/AAC recording support. Reel editing is still available.');
   if (!project.scenes.length) throw new Error('Add a scene before rendering.');
   if (document.hidden) throw new Error('Keep the Reel tab visible during rendering.');
-  const snapshot = structuredClone(project), signature = fingerprint(snapshot), total = totalDuration(snapshot);
+  const snapshot = structuredClone(project), signature = fingerprint(snapshot), total = totalDuration(snapshot), dimensions = reelRenderDimensions(snapshot);
   let media, stream, recorder, frame, rejectRecording;
   const interrupted = () => { if (signal?.aborted) throw new Error('Render cancelled because the project changed.'); };
   try {
     onState('Preparing'); interrupted();
     media = await new ReelMedia(snapshot).load(); interrupted();
-    const canvas = document.createElement('canvas'); canvas.width = renderSize.width; canvas.height = renderSize.height;
+    const canvas = document.createElement('canvas'); canvas.width = dimensions.width; canvas.height = dimensions.height;
     if (!canvas.captureStream) throw new Error('Canvas recording is unavailable in this browser. Use current Chrome or Edge.');
     const paint = createCanvasPainter(canvas), clock = new ReelClock(snapshot);
     paint(snapshot, clock.read(), media.media);
     onState('Adding audio'); await media.connectAudio(true); interrupted();
     stream = canvas.captureStream(renderSize.frameRate);
     for (const track of media.destination?.stream.getAudioTracks() || []) stream.addTrack(track);
+    const expectsAudio = media.audio.mode === 'music' || (media.audio.mode === 'original' && !media.audio.originalMuted && [...media.media.values()].some(element => element.tagName === 'VIDEO'));
+    if (expectsAudio && !stream.getAudioTracks().some(track => track.readyState === 'live')) throw new Error('Audio recording is unavailable. Choose another browser with AAC recording support.');
     const chunks = [];
     recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 8000000, audioBitsPerSecond: 192000 });
     const finished = new Promise((resolve, reject) => {
@@ -81,7 +109,8 @@ export async function renderReel(project, { onState = () => {}, signal } = {}) {
       frame = requestAnimationFrame(tick);
       const blob = await finished;
       onState('Finalizing'); interrupted();
-      const metadata = await verifyVideo(blob, total); interrupted();
+      const metadata = await verifyVideo(blob, total, dimensions); interrupted();
+      if (expectsAudio) await assertMp4Audio(blob);
       return { blob, ...metadata, mimeType: 'video/mp4', fingerprint: signature, context: publishingContext(snapshot) };
     } finally { document.removeEventListener('visibilitychange', visible); signal?.removeEventListener('abort', abort); }
   } finally {

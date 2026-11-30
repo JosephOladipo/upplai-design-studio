@@ -3,7 +3,7 @@ import { normalizeStatus, rowsInOrder } from './calendar.js';
 
 // A failed attempt is retryable.  It has no usable asset and must not leave a
 // Calendar row permanently stranded after a transient generation failure.
-const eligible = new Set(['ready', 'stale', 'failed']);
+const eligible = new Set(['ready', 'stale', 'failed', 'partial']);
 export const calendarSingleImageInput = row => calendarRowToDesignInput(row);
 const replace = (rows, row) => rows.map(item => item.id === row.id ? row : item);
 const compactError = error => String(error?.message || error || 'Generation failed.').replace(/\s+/g, ' ').slice(0, 180);
@@ -37,7 +37,7 @@ export function createCalendarQueue(generate, now = () => new Date().toISOString
           try {
             const generated = await generate(['carousel', 'multi-page', 'ai_designer', 'reel'].includes(row.contentFormat) ? row : calendarSingleImageInput(row));
             results.set(row.id, generated);
-            row = { ...row, status: generated?.calendarStatus || 'generated', generatedAt: now(), error: null, resultRef: null };
+            row = { ...row, ...(generated?.calendarRowPatch || {}), status: generated?.calendarStatus || 'generated', generatedAt: now(), error: null, resultRef: null };
             summary.generated++;
           } catch (error) {
             row = {

@@ -11,7 +11,12 @@ function ready(element, event) {
 }
 export function desiredAudioTime(position, audio, length) {
   const time = position.time + audio.offset;
+  length = audio.trimEnd > 0 ? Math.min(length, audio.trimEnd) : length;
   return { time: Math.min(Number.isFinite(length) ? length : time, time), active: !position.ended && (!Number.isFinite(length) || time < length) };
+}
+export function soundtrackGain(position, audio, length) {
+  const end = Math.min(position.total, (audio.trimEnd > 0 ? Math.min(length, audio.trimEnd) : length) - audio.offset);
+  return audio.volume * Math.max(0, Math.min(1, audio.fadeIn ? position.time / audio.fadeIn : 1, audio.fadeOut ? (end - position.time) / audio.fadeOut : 1));
 }
 export class ReelMedia {
   constructor(project) { this.project = project; this.media = new Map(); this.urls = []; this.disposed = false; this.audio = normalizeAudio(project.audio); this.failures = []; }
@@ -45,6 +50,7 @@ export class ReelMedia {
         this.music = document.createElement('audio'); this.music.preload = 'auto'; this.music.loop = false;
         const url = URL.createObjectURL(asset.file); this.urls.push(url);
         const loaded = ready(this.music, 'loadeddata'); this.music.src = url; this.music.load(); await loaded;
+        if (this.audio.offset >= this.music.duration || (this.audio.trimEnd > 0 && this.audio.trimEnd <= this.audio.offset)) throw new Error('Audio trim is empty. Set the start before the audio ends and the trim end after the start.');
       }
       if (this.disposed) throw new Error('Media loading cancelled.');
       return this;
@@ -77,7 +83,7 @@ export class ReelMedia {
     if (this.music) {
       const target = desiredAudioTime(position, this.audio, this.music.duration);
       this.syncElement(this.music, target.time, playing && target.active, true);
-      const gain = this.gains?.get(this.music); if (gain) gain.gain.value = playing && target.active ? this.audio.volume : 0;
+      const gain = this.gains?.get(this.music); if (gain) gain.gain.value = playing && target.active ? soundtrackGain(position, this.audio, this.music.duration) : 0;
     }
   }
   syncElement(element, time, playing, seek) {

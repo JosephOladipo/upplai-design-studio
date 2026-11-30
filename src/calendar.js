@@ -1,10 +1,11 @@
+import { instructionText } from './instruction-limits.js';
 import { designStyles } from './styles.js';
 import { visualStyles, subjectTypes, compositions } from './ai-plan.mjs';
 import { normalizeCarousel, createCarouselDraft } from './carousel.js';
 import { normalizeMultiPage, createMultiPageDraft } from './multi-page.js';
 
 export const CALENDAR_STORAGE_KEY = 'upplai-design-studio:calendar:v1';
-export const CALENDAR_STATUSES = ['ready', 'generating', 'reel-ready', 'generated', 'failed', 'stale', 'skipped'];
+export const CALENDAR_STATUSES = ['ready', 'planning', 'content-ready', 'generating', 'partial', 'reel-ready', 'generated', 'failed', 'stale', 'skipped'];
 const QUALITY_VALUES = ['draft', 'standard', 'premium'];
 const HEADER_NAMES = {
   date: 'date',
@@ -112,7 +113,8 @@ export function normalizeHeaders(headerRow) {
 }
 
 function getCell(row, headers, name) {
-  return display(headers[name] === undefined ? '' : row[headers[name]]);
+  const value = headers[name] === undefined ? '' : String(row[headers[name]] ?? '');
+  return name === 'designPrompt' ? value : display(value);
 }
 
 export function normalizeDate(value) {
@@ -177,6 +179,7 @@ export function fingerprint(row) {
     carousel: row.contentFormat === 'carousel' ? normalizeCarousel(row.carousel) : null,
     multiPage: row.contentFormat === 'multi-page' ? normalizeMultiPage(row.multiPage) : null,
     rawCopy: row.rawCopy, creativeDirection: row.creativeDirection, textMode: row.textMode, slideCount: row.slideCount, pageCount: row.pageCount, reelDuration: row.reelDuration, audioMode: row.audioMode, referenceUsage: row.referenceUsage,
+    logoVisibility: row.logoVisibility, logoPlacement: row.logoPlacement,
     ai: row.ai
   }));
 }
@@ -196,6 +199,7 @@ function normalizeRow(raw, rowNumber, order, headers) {
   const contentFormat = compact(getCell(raw, headers, 'contentFormat'));
   const normalizedFormat = normalizeContentFormat(contentFormat);
   const quality = normalizeImportGuidance(getCell(raw, headers, 'quality'), QUALITY_VALUES, qualityMap, 'draft');
+  try { instructionText(getCell(raw, headers, 'designPrompt')); } catch(error) { errors.push(error.message); }
   if (errors.length) return { error: { row: rowNumber, messages: errors } };
   const row = {
     id: `calendar-${hash(`${rowNumber}|${date}|${headline}|${method}`)}`,
@@ -208,7 +212,7 @@ function normalizeRow(raw, rowNumber, order, headers) {
     contentFormat: normalizedFormat,
     carousel: normalizedFormat === 'carousel' ? createCarouselDraft() : null,
     multiPage: normalizedFormat === 'multi-page' ? createMultiPageDraft() : null,
-    rawCopy: getCell(raw, headers, 'rawCopy'), creativeDirection: getCell(raw, headers, 'creativeDirection'), textMode: getCell(raw, headers, 'textMode'), slideCount: Number(getCell(raw, headers, 'slideCount')) || 0, pageCount: Number(getCell(raw, headers, 'pageCount')) || 0, reelDuration: Number(getCell(raw, headers, 'reelDuration')) || 0, audioMode: getCell(raw, headers, 'audioMode'), referenceUsage: getCell(raw, headers, 'referenceUsage'),
+    rawCopy: getCell(raw, headers, 'rawCopy'), creativeDirection: getCell(raw, headers, 'creativeDirection'), textMode: getCell(raw, headers, 'textMode'), slideCount: Number(getCell(raw, headers, 'slideCount')) || 0, pageCount: Number(getCell(raw, headers, 'pageCount')) || 0, reelDuration: Number(getCell(raw, headers, 'reelDuration')) || 0, audioMode: getCell(raw, headers, 'audioMode'), referenceUsage: getCell(raw, headers, 'referenceUsage'), logoVisibility: 'default', logoPlacement: 'auto',
     ai: {
       visualStyle: visualStyle.value,
       subjectType: subjectType.value,
@@ -216,7 +220,7 @@ function normalizeRow(raw, rowNumber, order, headers) {
       direction: appendDirection(appendDirection(getCell(raw, headers, 'direction'), composition.guidance), subjectType.guidance),
       quality: quality.value,
       renderMode: getCell(raw, headers, 'renderMode') === 'full-ai-artwork' ? 'full-ai-artwork' : 'visual-native-text',
-      designPrompt: display(getCell(raw, headers, 'designPrompt'))
+      designPrompt: instructionText(getCell(raw, headers, 'designPrompt'))
     },
     status: 'ready',
     generatedAt: null,
@@ -275,6 +279,37 @@ export function deleteCalendarRow(rows, id) {
   return rows.filter(row => row.id !== id);
 }
 
+// Selection is deliberately expressed as stable row IDs: filtered and sorted
+// views must never make a bulk operation act on a different array position.
+export function deleteCalendarRows(rows, ids) {
+  const selected = ids instanceof Set ? ids : new Set(ids || []);
+  return rows.filter(row => !selected.has(row.id));
+}
+
+const BULK_AI_FIELDS = new Set(['visualStyle', 'subjectType', 'composition', 'quality', 'renderMode']);
+const BULK_LOGO_FIELDS = new Set(['logoVisibility', 'logoPlacement']);
+
+export function bulkEditCalendarRows(rows, ids, changes = {}) {
+  const selected = ids instanceof Set ? ids : new Set(ids || []);
+  const safeChanges = Object.fromEntries(Object.entries(changes).filter(([key, value]) => (BULK_AI_FIELDS.has(key) || BULK_LOGO_FIELDS.has(key)) && value !== undefined && value !== null && value !== ''));
+  if (!Object.keys(safeChanges).length) return rows;
+  return rows.map(row => {
+    if (!selected.has(row.id)) return row;
+    const aiChanges = Object.fromEntries(Object.entries(safeChanges).filter(([key]) => BULK_AI_FIELDS.has(key)));
+    const logoChanges = Object.fromEntries(Object.entries(safeChanges).filter(([key]) => BULK_LOGO_FIELDS.has(key)));
+    const next = { ...row, ...logoChanges, ai: { ...(row.ai || {}), ...aiChanges } };
+    next.inputFingerprint = fingerprint(next);
+    if (['generated', 'reel-ready'].includes(normalizeStatus(row.status)) && fingerprint(row) !== next.inputFingerprint) next.status = 'stale';
+    return next;
+  });
+}
+
+export function bulkFieldValue(rows, ids, field) {
+  const selected = (ids instanceof Set ? rows.filter(row => ids.has(row.id)) : rows).map(row => BULK_LOGO_FIELDS.has(field) ? row[field] : row.ai?.[field]);
+  if (!selected.length) return { value: '', mixed: false };
+  return selected.every(value => value === selected[0]) ? { value: selected[0] ?? '', mixed: false } : { value: '', mixed: true };
+}
+
 export function shouldConfirmCalendarReplacement(existingRows, importedRows) {
   return existingRows.length > 0 && importedRows.length > 0;
 }
@@ -306,13 +341,13 @@ export function selectTodayRows(rows, today = localDateKey()) {
 
 export function selectUngeneratedRows(rows) {
   return new Set(rowsInOrder(rows)
-    .filter(row => ['ready', 'stale', 'failed'].includes(normalizeStatus(row.status)))
+    .filter(row => ['ready', 'stale', 'failed', 'partial'].includes(normalizeStatus(row.status)))
     .map(row => row.id));
 }
 
 export function getTodayEligibleRows(rows, today = localDateKey()) {
   return rowsInOrder(rows).filter(row =>
-    row.date === today && ['ready', 'stale', 'failed'].includes(normalizeStatus(row.status)));
+    row.date === today && ['ready', 'stale', 'failed', 'partial'].includes(normalizeStatus(row.status)));
 }
 
 export function calendarSummary(rows, selectedIds = new Set(), today = localDateKey()) {
@@ -345,12 +380,14 @@ export function createManualRow(input, rows = []) {
 
   const quality = normalizeEnum(input.quality, QUALITY_VALUES, qualityMap, 'Quality', 'draft');
   for (const item of [visualStyle, subjectType, composition, quality]) if (item.error) errors.push(item.error);
+  try { instructionText(input.designPrompt ?? ''); } catch(error) { errors.push(error.message); }
   if (errors.length) return { errors };
   const contentFormat = normalizeContentFormat(input.contentFormat);
   const order = nextRowOrder(rows);
   const row = { id: `calendar-manual-${hash(`${Date.now()}|${order}|${headline}`)}`, order, date, headline,
     supportingCopy: display(input.supportingCopy), cta: display(input.cta), style, contentFormat, carousel: contentFormat === 'carousel' ? normalizeCarousel(input.carousel || createCarouselDraft()) : null, multiPage: contentFormat === 'multi-page' ? normalizeMultiPage(input.multiPage || createMultiPageDraft(input.pageCount || 2)) : null, rawCopy: display(input.rawCopy), creativeDirection: display(input.creativeDirection), textMode: display(input.textMode), slideCount: Number(input.slideCount) || 0, pageCount: Number(input.pageCount) || 0, reelDuration: Number(input.reelDuration) || 0, audioMode: display(input.audioMode), referenceUsage: display(input.referenceUsage),
-    ai: { visualStyle: visualStyle.value, subjectType: subjectType.value, composition: composition.value, direction: display(input.direction), quality: quality.value, renderMode: input.renderMode === 'full-ai-artwork' ? 'full-ai-artwork' : 'visual-native-text', designPrompt: display(input.designPrompt) },
+    logoVisibility: ['default','visible','hidden'].includes(input.logoVisibility) ? input.logoVisibility : 'default', logoPlacement: ['auto','top-left','top-center','top-right','bottom-left','bottom-center','bottom-right'].includes(input.logoPlacement) ? input.logoPlacement : 'auto',
+    ai: { visualStyle: visualStyle.value, subjectType: subjectType.value, composition: composition.value, direction: display(input.direction), quality: quality.value, renderMode: input.renderMode === 'full-ai-artwork' ? 'full-ai-artwork' : 'visual-native-text', designPrompt: instructionText(input.designPrompt ?? '') },
     status: 'ready', generatedAt: null, error: null, resultRef: null };
   row.inputFingerprint = fingerprint(row);
   return { row };

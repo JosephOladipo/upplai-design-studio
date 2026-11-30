@@ -1,4 +1,5 @@
-import { aiDefaults, setupAIControls, aiRequest, aiImageRequest, dataUrlToFile, directorInput, prepareAIImage, applyAIStyle } from '/src/ai-style.js';
+import { aiDefaults, setupAIControls, aiRequest, aiImageRequest, dataUrlToFile, directorInput, prepareAIImage, applyAIStyle, activeBrandContext } from '/src/ai-style.js';
+import { resolveLogoSettings } from '/src/logo-settings.mjs';
 import { validatePlan } from '/src/ai-plan.mjs';
 import { typography, typographyDefaults, typographyLabels, advancedFields, overrideField, migrateTypography, applyTypography, clearTypography } from '/src/typography.js';
 import { freeCompositions, selectComposition, nextComposition, applyFreeStyle } from '/src/free-style.js';
@@ -93,14 +94,17 @@ const defaults = {
 const placements = [
   'auto',
   'top-left',
+  'top-center',
   'top-right',
   'bottom-left',
+  'bottom-center',
   'bottom-right'
 ];
 
 let revision = 0;
 let currentStyle = null;
 let logoPromise = null;
+let logoPromiseUrl = '';
 let backgroundImageData = null;
 let backgroundImageLoading = Promise.resolve(null);
 let imageRequest = 0;
@@ -221,6 +225,10 @@ canvasZoomIn.addEventListener('click', () => setEditorZoom(editorZoom + .1));
 // ==========================================================
 
 function loadLogo() {
+  if (logoPromiseUrl !== brand.logoUrl) {
+    logoPromise = null;
+    logoPromiseUrl = brand.logoUrl;
+  }
   if (!logoPromise) {
     logoPromise = (async () => {
       try {
@@ -315,7 +323,7 @@ for (const [key, fallback] of Object.entries(defaults)) {
     )
   ) {
     input.value =
-      input.maxLength > 0
+      input.maxLength > 0 && key !== 'aiDesignPrompt'
         ? value.slice(0, input.maxLength)
         : value;
   } else {
@@ -354,8 +362,8 @@ function populateCalendarForm(row = {}) {
     supportingCopy: row.supportingCopy ?? saved.supportingCopy ?? '',
     cta: row.cta ?? saved.cta ?? '',
     style: row.style || saved.style || defaults.style,
-    logo: saved.logo || row.logo || defaults.logo,
-    placement: saved.placement || row.placement || defaults.placement,
+    logo: saved.logo || row.logo || (row.logoVisibility === 'hidden' ? 'off' : 'on'),
+    placement: saved.placement || row.placement || row.logoPlacement || defaults.placement,
     aiVisualStyle: saved.aiVisualStyle || row.ai?.visualStyle || defaults.aiVisualStyle,
     aiSubject: saved.aiSubject || row.ai?.subjectType || defaults.aiSubject,
     aiComposition: saved.aiComposition || row.ai?.composition || defaults.aiComposition,
@@ -498,7 +506,7 @@ form.addEventListener('input', event => {
   status.textContent =
     saveState(state())
       ? 'Form saved. Generate Preview to apply your changes.'
-      : 'Browser storage is unavailable. You can still generate a preview.';
+      : 'Your changes could not be saved: browser storage is full or blocked. Copy your Design Prompt before refreshing, or free storage and edit again.';
   if (form.elements.style.value === 'openai-style' && aiDesign) {
     // Recompose current pixels locally, including copy edits. No network generation.
     renderPreview();
@@ -651,7 +659,7 @@ async function renderDesign(value) {
 
     logo.className = 'preview-logo';
     logo.textContent = brand.name;
-    logo.hidden = value.logo === 'off';
+    logo.hidden = value.logo === 'off' || brand.logoPreference === 'none';
 
     logo.dataset.placement =
       placements.includes(value.placement) &&
@@ -720,7 +728,7 @@ async function renderDesign(value) {
       preview.dataset.generationContext = JSON.stringify({ plan: aiDesign.plan, planId: aiDesign.planId, value });
       if (value.aiRenderMode === 'full-ai-artwork') {
         preview.querySelector('.design-content').hidden = true;
-        preview.querySelector('#preview-logo').hidden = value.logo === 'off' || !logoData;
+        preview.querySelector('#preview-logo').hidden = value.logo === 'off' || brand.logoPreference === 'none' || (!logoData && brand.logoPreference !== 'text');
       }
     }
     // FIT
@@ -861,6 +869,8 @@ saveCalendarDesign.addEventListener('click', async () => {
           style: designConfig.style,
           logo: designConfig.logo,
           placement: designConfig.placement,
+          logoVisibility: designConfig.logo === 'off' ? 'hidden' : item.logoVisibility === 'hidden' ? 'visible' : item.logoVisibility || 'default',
+          logoPlacement: designConfig.placement || item.logoPlacement || 'auto',
           ai: {
             visualStyle: designConfig.aiVisualStyle,
             subjectType: designConfig.aiSubject,
@@ -1176,31 +1186,41 @@ async function restoreAIVersion(id) {
   status.textContent = `Restored V${version.number}.`;
 }
 
+const instructionKeyFor = value => JSON.stringify([value.aiDesignPrompt || '', activeBrandContext()]);
+const activeBrandStamp = () => JSON.stringify(activeBrandContext());
+const requireSameBrand = stamp => {
+  if (activeBrandStamp() !== stamp) throw new Error('The active brand changed while this design was being generated. Switch back to that brand or generate again for the current brand.');
+};
+
 async function refineCurrentAI() {
   if (aiBusy || !aiDesign || !aiRefinementInstruction.value.trim()) return;
   const previous = aiDesign;
+  const brandStamp = activeBrandStamp();
   aiBusy = true;
   updateControls();
   const refiningOperation = showProcessing({ title: 'Refining your visual…', message: 'Applying your instruction to the current AI visual.' });
   try {
+    const value = state(), instructionKey = instructionKeyFor(value);
+    const planned = aiDesign.instructionKey === instructionKey ? aiDesign : await aiRequest('design-plan', directorInput(value));
     const data = new FormData();
-    data.append('planId', aiDesign.planId);
+    data.append('planId', planned.planId);
     if (preview.dataset.canvasWidth) data.append('format', JSON.stringify({ id: 'custom', ...canvasDimensions(preview) }));
     data.append('quality', state().aiQuality);
     data.append('instruction', aiRefinementInstruction.value.trim());
     data.append('image', dataUrlToFile(aiDesign.image));
     const result = await aiImageRequest('refine-visual', data);
+    requireSameBrand(brandStamp);
     const visual = await prepareAIImage(result);
-    aiDesign = { ...previous, mockMode: result.mockMode, ...visual };
+    aiDesign = { ...previous, plan: planned.plan, planId: planned.planId, instructionKey, mockMode: result.mockMode, ...visual };
     recordAIVersion(aiDesign, { kind: 'Refined', instruction: aiRefinementInstruction.value.trim() });
     if (preview.dataset.canvasWidth && !previous.fullArtwork) {
       // Keep resized editable typography/objects while replacing only the visual.
-      preview.style.background = `url("${aiDesign.image}") center / contain no-repeat #FFFFFF`;
+      preview.style.background = `url("${aiDesign.image}") center / contain no-repeat`;
     } else await renderPreview();
     aiRefinementInstruction.value = '';
     status.textContent = 'Refined visual ready.';
   } catch (error) {
-    aiDesign = previous;
+    if (activeBrandStamp() === brandStamp) aiDesign = previous;
     status.textContent = error.message + ' The current version is unchanged.';
   } finally { hideProcessing(refiningOperation); aiBusy = false; updateControls(); }
 }
@@ -1211,30 +1231,36 @@ async function generateAI(regenerateOnly = false) {
   if (!form.elements.headline.value.trim()) { status.textContent = 'Add a headline before generating an AI design.'; return; }
   const previous = aiDesign;
   const value = state();
+  const brandStamp = activeBrandStamp();
   aiBusy = true;
   const generationOperation = showProcessing({ title: 'Creating your design…', message: 'Generating your visual and preparing the layout.' });
   const disabled = [...form.elements].map(element => [element, element.disabled]);
   for (const [element] of disabled) element.disabled = true;
   regenerate.disabled = download.disabled = another.disabled = true;
   try {
+    const instructionKey = instructionKeyFor(value);
     let planned = previous;
-    if (!regenerateOnly) {
+    if (!regenerateOnly || previous?.instructionKey !== instructionKey) {
       status.textContent = 'Planning design…';
       planned = await aiRequest('design-plan', directorInput(value));
+      requireSameBrand(brandStamp);
       validatePlan(planned.plan);
       if (typeof planned.planId !== 'string') throw new Error('The server returned an invalid plan identifier.');
     }
     status.textContent = 'Generating visual…';
     const result = await aiRequest('generate-visual', { planId: planned.planId, quality: value.aiQuality, ...(regenerateOnly && previous?.targetCanvas ? { format: previous.targetCanvas } : {}) });
+    requireSameBrand(brandStamp);
     status.textContent = 'Composing design…';
     const visual = await prepareAIImage(result);
-    aiDesign = { plan: planned.plan, planId: planned.planId, mockMode: result.mockMode, ...visual };
+    aiDesign = { plan: planned.plan, planId: planned.planId, instructionKey: instructionKeyFor(value), mockMode: result.mockMode, ...visual };
     if (!previous) aiVersions = [];
     recordAIVersion(aiDesign, { kind: previous ? 'Alternative' : 'Original' });
     await renderPreview();
   } catch (error) {
-    aiDesign = previous;
-    if (previous) await renderPreview();
+    if (activeBrandStamp() === brandStamp) {
+      aiDesign = previous;
+      if (previous) await renderPreview();
+    }
     status.textContent = error.message + (previous ? ' Last successful visual preserved.' : ' The other design styles are still available.');
   } finally {
     hideProcessing(generationOperation);
@@ -1246,21 +1272,25 @@ async function generateAI(regenerateOnly = false) {
   }
 }
 export async function generateCalendarDesign(input) {
-  const value = normalizeDesignInput({ ...defaults, ...input, calendarRun: true });
+  const logo = resolveLogoSettings(input, brand.logoDefaults, { composition: input.ai?.composition || input.aiComposition, suggestedPlacement: input.logoPlacement === 'auto' ? undefined : input.logoPlacement });
+  const value = normalizeDesignInput({ ...defaults, ...input, logo: logo.visibility === 'visible' ? 'on' : 'off', placement: logo.placement, logoSettings: logo, calendarRun: true });
   const previous = aiDesign;
+  const brandStamp = activeBrandStamp();
   try {
     if (value.style === 'openai-style') {
       const planned = await aiRequest('design-plan', directorInput(value));
+      requireSameBrand(brandStamp);
       validatePlan(planned.plan);
       if (typeof planned.planId !== 'string') throw new Error('The server returned an invalid plan identifier.');
       const result = await aiRequest('generate-visual', { planId: planned.planId, quality: value.aiQuality });
+      requireSameBrand(brandStamp);
       const visual = await prepareAIImage(result);
-      aiDesign = { plan: planned.plan, planId: planned.planId, mockMode: result.mockMode, ...visual };
+      aiDesign = { plan: planned.plan, planId: planned.planId, instructionKey: instructionKeyFor(value), mockMode: result.mockMode, ...visual };
     }
     await generateDesign(value, { render: renderDesign });
     return { preview: preview.cloneNode(true), style: currentStyle };
   } finally {
-    aiDesign = previous;
+    if (activeBrandStamp() === brandStamp) aiDesign = previous;
   }
 }
 form.addEventListener('submit', event => {
@@ -1279,6 +1309,16 @@ document.addEventListener('ai-designer:reference-visual', async event => {
   aiVersions = []; recordAIVersion(aiDesign, { kind: 'Reference image' });
   await renderPreview();
   status.textContent = 'Reference-guided AI design ready.';
+});
+document.addEventListener('brand:changed', () => {
+  logoPromise = null;
+  logoPromiseUrl = '';
+  aiDesign = null;
+  aiVersions = [];
+  aiCurrentVersionId = null;
+  updateAIVersionHistory();
+  updateControls();
+  status.textContent = `Active brand changed to ${brand.name}. Generate a new visual to apply its identity.`;
 });
 // Status is a read-only local request, never an OpenAI request.
 fetch('/api/ai/status', { signal: AbortSignal.timeout(5000) }).then(response => {

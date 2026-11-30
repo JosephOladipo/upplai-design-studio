@@ -42,6 +42,8 @@ const port = process.env.PORT || 3000;
 let aiBusy = false;
 const plans = new Map(); // Short-lived local plans; never persistent content storage.
 app.use(['/api/ai/generate-caption', '/api/ai/generate-alt-text'], express.json({ limit: '16mb' }));
+// Only AI design routes need two 50k instruction fields (including JSON escaping).
+app.use(['/api/ai/design-plan', '/api/ai/generate-carousel-content', '/api/ai/ai-designer-plan'], express.json({ limit: '1mb' }));
 app.use(express.json({ limit: '32kb' }));
 app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'Upplai Design Studio', bufferConfigured: Boolean(process.env.BUFFER_API_KEY || process.env.BUFFER_CONNECTIONS_JSON), cloudinaryConfigured: Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET), mediaLimits: { imageBytes: MAX_IMAGE_UPLOAD_BYTES, videoBytes: MAX_VIDEO_UPLOAD_BYTES } }));
 function safeDestinations(body) {
@@ -54,10 +56,10 @@ function safeChannelTexts(value) { return value && typeof value === 'object' && 
 function safeAccessibility(value) { const text = item => typeof item === 'string' ? item.trim().slice(0, 2000) : ''; return value && typeof value === 'object' ? { altTextMode: value.altTextMode === 'platform' ? 'platform' : 'generic', genericAltText: text(value.genericAltText), platformAltText: Object.fromEntries(Object.entries(value.platformAltText || {}).filter(([key]) => typeof key === 'string' && key.length < 250).map(([key,item]) => [key,text(item)])), carouselSlideAltText: Array.isArray(value.carouselSlideAltText) ? value.carouselSlideAltText.slice(0, 10).map(text) : [] } : {}; }
 async function connections() { const { getBufferConnections } = await import('./src/buffer-connections.mjs'); return getBufferConnections(); }
 app.post('/api/publishing/posts', async (req,res) => {
-  const body=req.body||{}; const validMode=['shareNow','customScheduled'].includes(body.mode); const destinations=safeDestinations(body); const channelTexts=safeChannelTexts(body.channelTexts); const accessibility=safeAccessibility(body.accessibility); const tiktokTitle=safeTikTokTitle(body.tiktokTitle); const safeUrl=value=>typeof value==='string'&&value.length<=2000&&/^https:\/\//i.test(value); const singleMedia=!body.media||safeUrl(body.media?.url); const carouselMedia=body.media?.type==='carousel'&&Array.isArray(body.media.items)&&body.media.items.length>=2&&body.media.items.length<=10&&body.media.items.every(item=>safeUrl(item?.url)&&item.resourceType==='image'); const requestedMediaByDestination=body.mediaByDestination&&typeof body.mediaByDestination==='object'?Object.entries(body.mediaByDestination):[]; const invalidDocument=requestedMediaByDestination.some(([,item])=>item?.resourceType==='document'&&(!safeUrl(item?.url)||item.mimeType!=='application/pdf'||typeof item.title!=='string'||!item.title.trim()||!safeUrl(item?.thumbnailUrl))); const mediaByDestination=Object.fromEntries(requestedMediaByDestination.filter(([key,item])=>key.length<250&&safeUrl(item?.url)&&item.resourceType==='document'&&item.mimeType==='application/pdf'&&typeof item.title==='string'&&item.title.trim()&&safeUrl(item?.thumbnailUrl)).map(([key,item])=>[key,{url:item.url,resourceType:'document',mimeType:'application/pdf',title:item.title.trim().slice(0,120),thumbnailUrl:item.thumbnailUrl}]));
+  const body=req.body||{}; const validMode=['shareNow','customScheduled'].includes(body.mode); const destinations=safeDestinations(body); const channelTexts=safeChannelTexts(body.channelTexts); const accessibility=safeAccessibility(body.accessibility); const tiktokTitle=safeTikTokTitle(body.tiktokTitle); const safeUrl=value=>typeof value==='string'&&value.length<=2000&&/^https:\/\//i.test(value); const singleMedia=!body.media||safeUrl(body.media?.url); const carouselMedia=body.media?.type==='carousel'&&Array.isArray(body.media.items)&&body.media.items.length>=2&&body.media.items.length<=10&&body.media.items.every(item=>safeUrl(item?.url)&&item.resourceType==='image'); const requestedMediaByDestination=body.mediaByDestination&&typeof body.mediaByDestination==='object'?Object.entries(body.mediaByDestination):[]; const validDestinationImage=item=>item?.resourceType==='image'&&safeUrl(item?.url)&&['image/png','image/jpeg','image/webp'].includes(item?.mimeType)&&Number(item?.width)>0&&Number(item?.height)>0; const validDocumentItem=item=>item?.resourceType==='document'&&safeUrl(item?.url)&&item.mimeType==='application/pdf'&&typeof item.title==='string'&&item.title.trim()&&safeUrl(item?.thumbnailUrl); const invalidDestinationMedia=requestedMediaByDestination.some(([,item])=>!validDestinationImage(item)&&!validDocumentItem(item)); const mediaByDestination=Object.fromEntries(requestedMediaByDestination.filter(([key,item])=>key.length<250&&(validDestinationImage(item)||validDocumentItem(item))).map(([key,item])=>[key,validDestinationImage(item)?{url:item.url,resourceType:'image',mimeType:item.mimeType,width:Number(item.width),height:Number(item.height),bytes:Number(item.bytes)||undefined}:{url:item.url,resourceType:'document',mimeType:'application/pdf',title:item.title.trim().slice(0,120),thumbnailUrl:item.thumbnailUrl}]));
   if(!validMode||!destinations.length||typeof body.text!=='string'||!body.text.trim()) return failure(res,400,'INVALID_INPUT','Add content and select at least one channel.');
   if(body.media&&!(singleMedia||carouselMedia)) return failure(res,400,'INVALID_MEDIA','Choose valid public media before publishing.');
-  if(invalidDocument) return failure(res,400,'INVALID_LINKEDIN_DOCUMENT','LinkedIn document preparation requires a PDF, title, and first-slide thumbnail.');
+  if(invalidDestinationMedia) return failure(res,400,'INVALID_DESTINATION_MEDIA','A selected destination has invalid public media. Prepare its approved variant again.');
   if(body.mode==='customScheduled'&&(!body.dueAt||Number.isNaN(Date.parse(body.dueAt))||Date.parse(body.dueAt)<=Date.now())) return failure(res,400,'INVALID_SCHEDULE','Choose a future schedule time.');
   try { const { publishAcrossConnections }=await import('./src/buffer-connections.mjs'); const results=await publishAcrossConnections({connections:await connections(),destinations,text:body.text.trim(),channelTexts,tiktokTitle,accessibility,mode:body.mode,dueAt:body.mode==='customScheduled'?body.dueAt:undefined,media:body.media,mediaByDestination}); res.json({published:results.some(x=>x.success),results}); }
   catch(error) { failure(res,error?.code==='NOT_CONFIGURED'||error?.code==='CONFIGURATION'?503:502,error?.code||'BUFFER_FAILED',error?.message||'Buffer publishing failed.'); }
@@ -113,6 +115,8 @@ function checkRequest(req, res, multipart = false, allowConcurrent = false) {
   return true;
 }
 function reportError(res, error) {
+  if (['INSTRUCTION_LIMIT','MODEL_PROMPT_LIMIT','MODEL_CONTEXT_LIMIT','BRAND_CONFLICT'].includes(error?.code)) return failure(res, 400, error.code, error.message);
+  if (/context_length|context_window|prompt.*too.long|max.*prompt/i.test(String(error?.code || '') + ' ' + String(error?.message || ''))) return failure(res, 400, 'MODEL_CONTEXT_LIMIT', 'The selected AI model rejected the combined prompt as too large. Your instructions are unchanged. Shorten them yourself before generating again.');
   // LOCAL DEBUG ONLY: log the upstream error to the server console.
   console.error('OPENAI GENERATION ERROR:', error);
 
@@ -183,18 +187,21 @@ app.post('/api/ai/design-plan', async (req, res) => {
   if (!checkRequest(req, res)) return;
   aiBusy = true;
   try {
+    const { AI_INSTRUCTION_LIMIT } = await import('./src/instruction-limits.js');
     const { visualStyles, subjectTypes, compositions } = await import('./src/ai-plan.mjs');
     const input = req.body || {};
     const subjectType = input.subjectType === undefined ? 'auto' : input.subjectType;
-    for (const [key, max] of Object.entries({ headline: 180, supportingCopy: 700, cta: 70, customDirection: 1200 })) {
-      if (typeof input[key] !== 'string' || input[key].length > max) return failure(res, 400, 'INVALID_INPUT', 'Invalid or excessive ' + key + '.');
+    for (const [key, max] of Object.entries({ headline: 180, supportingCopy: 700, cta: 70, customDirection: AI_INSTRUCTION_LIMIT })) {
+      if (typeof input[key] !== 'string' || input[key].length > max) return failure(res, 400, 'INVALID_INPUT', 'Invalid or excessive ' + key + ' (maximum ' + max.toLocaleString('en-US') + ' characters). Your text was not shortened.');
     }
     if (!input.headline.trim() || !visualStyles.includes(input.visualStyle) || !subjectTypes.includes(subjectType) || !['auto', ...compositions].includes(input.composition)) return failure(res, 400, 'INVALID_INPUT', 'Add a headline and choose valid design options.');
     const { normalizeBrandContext } = await import('./src/ai-brand.mjs');
     const brandContext = input.brandContext === undefined ? null : normalizeBrandContext(input.brandContext);
     if (input.brandContext !== undefined && !brandContext) return failure(res, 400, 'INVALID_INPUT', 'Invalid brand context.');
     const { createDesignPlan } = await import('./src/ai-design-director.mjs');
+    if (input.visualContext !== undefined && (typeof input.visualContext !== 'string' || input.visualContext.length > 6000)) return failure(res,400,'INVALID_INPUT','Generated visual context must be at most 6,000 characters.');
     const sanitized = Object.fromEntries(['headline','supportingCopy','cta','customDirection','visualStyle','composition'].map(k => [k,input[k]]));
+    sanitized.visualContext = input.visualContext || '';
     sanitized.renderMode = input.renderMode === 'full-ai-artwork' ? 'full-ai-artwork' : 'visual-native-text';
     sanitized.subjectType = subjectType;
     if (brandContext) sanitized.brandContext = brandContext;
@@ -209,6 +216,7 @@ app.post('/api/ai/design-plan', async (req, res) => {
   supportingCopy: sanitized.supportingCopy,
   cta: sanitized.cta,
   customDirection: sanitized.customDirection,
+  visualContext: sanitized.visualContext,
   brandContext: sanitized.brandContext || null,
   expires: Date.now() + 24 * 60 * 60 * 1000
 });
@@ -232,7 +240,7 @@ app.post('/api/ai/generate-visual', async (req, res) => {
       catch (error) { return failure(res, 400, 'INVALID_FORMAT', error.message); }
       if (entry.renderMode !== 'full-ai-artwork') return failure(res, 400, 'INVALID_FORMAT', 'Editable designs resize locally.');
     }
-    const result = await generateVisual({ config, plan: entry.plan, quality, fullArtwork: entry.renderMode === 'full-ai-artwork', copy: entry, brandInstruction: entry.brandContext?.aiInstruction || '', targetCanvas });
+    const result = await generateVisual({ config, plan: entry.plan, quality, fullArtwork: entry.renderMode === 'full-ai-artwork', copy: { ...entry, firstGeneration: req.body?.firstGeneration === true }, brandInstruction: entry.brandContext?.aiInstruction || '', targetCanvas, reviewOnly: req.body?.qualityReviewOnly === true, skipQualityReview: req.body?.skipQualityReview === true });
     res.json({ ...result, mockMode: config.mockMode });
   } catch (error) { reportError(res, error); }
   finally { aiBusy = false; }
@@ -250,11 +258,14 @@ app.post('/api/ai/ai-designer-reference', (req, res, next) => aiImageUpload.sing
   try {
     const { mockPlan } = await import('./src/ai-design-director.mjs');
     const { refineVisual } = await import('./src/openai-image.mjs');
-    const usageInstruction = { style_inspiration:'Use this reference only for visual mood, lighting, spacing, texture and broad visual language. Do not copy logos, trademarks, or an exact protected identity.', feature_subject:'Use the visible subject from this reference as the visual subject where possible. Preserve the subject; do not replace it with an invented unrelated one.', layout_inspiration:'Use this reference only as layout and hierarchy inspiration while preserving supplied copy and Upplai rules.', supporting_visual:'Use this reference as a secondary supporting visual, never as the dominant layout driver.' }[usage];
+    const usageInstruction = { style_inspiration:'Use this reference only for visual mood, lighting, spacing, texture and broad visual language. Do not copy logos, trademarks, or an exact protected identity.', feature_subject:'Use the visible subject from this reference as the visual subject where possible. Preserve the subject; do not replace it with an invented unrelated one.', layout_inspiration:'Use this reference only as layout and hierarchy inspiration while preserving supplied copy and selected brand constraints.', supporting_visual:'Use this reference as a secondary supporting visual, never as the dominant layout driver.' }[usage];
     const fullArtwork = req.body.textMode === 'full_ai';
     const plan = mockPlan({ headline: String(planned.headline).slice(0, 180), supportingCopy: String(planned.body || '').slice(0, 700), cta: String(planned.cta || '').slice(0, 70), customDirection: [String(planned.visualDirection || '').slice(0, 600), usageInstruction].filter(Boolean).join('\n'), visualStyle: 'editorial', subjectType: 'auto', composition: 'center' });
-    const copy = { headline: plan.headline, supportingCopy: plan.supportingCopy, cta: plan.cta, customDirection: `${planned.visualDirection || ''}\n${usageInstruction}` };
-    const result = await refineVisual({ config, plan, quality: 'standard', image: req.file, instruction: usageInstruction, copy, fullArtwork });
+    const { instructionText } = await import('./src/instruction-limits.js');
+    const { normalizeBrandContext } = await import('./src/ai-brand.mjs');
+    const brandContext = planned.brandContext ? normalizeBrandContext(planned.brandContext) : null;
+    const copy = { headline: plan.headline, supportingCopy: plan.supportingCopy, cta: plan.cta, customDirection: instructionText(planned.designPrompt ?? ''), visualContext: `${planned.visualDirection || ''}\n${usageInstruction}` };
+    const result = await refineVisual({ config, plan, quality: 'standard', image: req.file, instruction: usageInstruction, copy, brandInstruction: brandContext?.aiInstruction || '', fullArtwork });
     res.json({ ...result, plan, referenceUsage: usage, mockMode: config.mockMode });
   } catch (error) { reportError(res, error); }
   finally { aiBusy = false; }
@@ -280,7 +291,7 @@ app.post('/api/ai/refine-visual', (req, res, next) => aiImageUpload.single('imag
       try { const format = JSON.parse(req.body.format); targetCanvas = normalizeFormat(format.id, format.width, format.height); }
       catch (error) { return failure(res, 400, 'INVALID_FORMAT', error.message); }
     }
-    const result = await refineVisual({ config, plan: entry.plan, quality, image: req.file, instruction, copy: entry, brandInstruction: entry.brandContext?.aiInstruction || '', fullArtwork: entry.renderMode === 'full-ai-artwork', targetCanvas });
+    const result = await refineVisual({ config, plan: entry.plan, quality, image: req.file, instruction, copy: entry, brandInstruction: entry.brandContext?.aiInstruction || '', fullArtwork: entry.renderMode === 'full-ai-artwork', targetCanvas, reviewOnly: req.body?.qualityReviewOnly === 'true' });
     res.json({ ...result, mockMode: config.mockMode });
   } catch (error) { reportError(res, error); }
   finally { aiBusy = false; }
@@ -290,26 +301,30 @@ app.post('/api/reels/visual', async (req, res) => {
   if (!checkRequest(req, res)) return;
   const scene = req.body?.scene;
   if (!scene || typeof scene !== 'object') return failure(res, 400, 'INVALID_INPUT', 'Choose a Reel scene.');
+  const { normalizeBrandContext } = await import('./src/ai-brand.mjs');
+  const brandContext = req.body?.brandContext === undefined ? null : normalizeBrandContext(req.body.brandContext);
+  if (req.body?.brandContext !== undefined && !brandContext) return failure(res, 400, 'INVALID_INPUT', 'Invalid brand context.');
   aiBusy = true;
   try {
     const { reelVisualPrompt } = await import('./src/reel-visuals.mjs');
     const { mockPlan } = await import('./src/ai-design-director.mjs');
     const { generateVisual } = await import('./src/openai-image.mjs');
-    const plan = mockPlan({ headline: String(scene.headline || 'Reel visual').slice(0, 180), supportingCopy: '', cta: '', customDirection: String(scene.visualDirection || '').slice(0, 600), visualStyle: 'editorial', subjectType: 'auto', composition: 'center' });
+    const copy = { headline: String(scene.headline || 'Reel visual').slice(0, 180), supportingCopy: '', cta: '', customDirection: String(scene.visualDirection || '').slice(0, 600), visualStyle: 'editorial', subjectType: 'auto', composition: 'center', brandContext };
+    const plan = mockPlan(copy);
     plan.imagePrompt = reelVisualPrompt(scene);
-    res.json(await generateVisual({ config, plan, quality: 'draft' }));
+    res.json(await generateVisual({ config, plan, quality: 'draft', copy, brandInstruction: brandContext?.aiInstruction || '' }));
   } catch (error) { reportError(res, error); }
   finally { aiBusy = false; }
 });
 app.use('/api', (_req, res) => failure(res, 404, 'API_NOT_FOUND', 'This API endpoint is unavailable. Restart the local app and try again.'));
 // Only browser modules are public; server-only modules stay private.
-const browserSafeMjs = new Set(['/ai-plan.mjs', '/publishing-handoff.mjs', '/linkedin-carousel-document.mjs', '/reel-project.mjs', '/reel-planner.mjs', '/reel-design-adapter.mjs', '/reel-source-conversion.mjs']);
+const browserSafeMjs = new Set(['/ai-plan.mjs', '/publishing-handoff.mjs', '/linkedin-carousel-document.mjs', '/carousel-studio.mjs', '/carousel-corrections.mjs', '/reel-music-library.mjs', '/reel-project.mjs', '/reel-planner.mjs', '/reel-design-adapter.mjs', '/reel-source-conversion.mjs', '/media-resize.mjs', '/resize-editor.mjs', '/logo-settings.mjs', '/batch-production.mjs']);
 app.use('/src', (req, res, next) => {
   if (!/^\/[a-z-]+\.js$/.test(req.path) && req.path !== '/artwork-policy.mjs' && !browserSafeMjs.has(req.path)) return res.sendStatus(404);
   next();
 }, express.static(path.join(__dirname, 'src')));
 app.use(express.static(path.join(__dirname, 'public')));
-app.use((error, _req, res, _next) => failure(res, 400, 'INVALID_REQUEST', 'Invalid JSON request or request too large.'));
+app.use((error, _req, res, _next) => error?.type === 'entity.too.large' ? failure(res, 413, 'REQUEST_TOO_LARGE', 'This request exceeds the allowed body size. Your instructions have not been shortened. Reduce the request size and try again.') : failure(res, 400, 'INVALID_REQUEST', 'Invalid JSON request.'));
 if (require.main === module) app.listen(port, '0.0.0.0', () => {
   console.log('Upplai Design Studio: http://localhost:' + port);
   console.log(config.mockMode ? 'Mock Mode — No API Usage' : 'OpenAI live mode: requests only after an explicit generation action.');

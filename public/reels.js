@@ -6,8 +6,9 @@ import { createCanvasPainter } from '/src/reel-canvas.js';
 import { ReelMedia } from '/src/reel-media.js';
 import { renderReel, mp4RecordingType } from '/src/reel-renderer.js';
 import { handoffToPublishing } from '/src/publishing-handoff.mjs';
-import { reelMusicLibrary } from '/src/reel-music-library.mjs';
+import { audioLibrary } from './audio-library.js';
 import { navigateBackFromWorkspace } from './navigation.js';
+import { activeBrandContext } from '/src/ai-style.js';
 const q=id=>document.getElementById(id), key='upplai-reel-project';
 const bind=(id,property,handler)=>{const element=q(id);if(element)element[property]=handler;return element;};
 function organizeReelWorkspace() {
@@ -22,6 +23,7 @@ function organizeReelWorkspace() {
   const create=document.createElement('section');create.className='reel-card reel-create-card';create.innerHTML='<h2>Create Reel</h2>';
   const start=q('reel-start');start.querySelector('h2').textContent='Start a Reel';
   const quick=document.createElement('section');quick.className='reel-quick-settings';quick.innerHTML='<h2>Quick Settings</h2>';
+  q('reel-format-control').hidden=false; quick.append(q('reel-format-control'));
   quick.append(q('reel-start-image-options'));
   create.append(start,quick);
   const generator=q('reel-creation-mode').closest('section');
@@ -37,8 +39,12 @@ function organizeReelWorkspace() {
   const advanced=document.createElement('details');advanced.className='reel-advanced';advanced.open=false;advanced.innerHTML='<summary>Advanced scene controls</summary>';
   advanced.append(q('reel-controls'));selected.append(advanced);
   const audioCard=q('reel-audio-mode').closest('section');audioCard.classList.add('reel-card');audioCard.querySelector('h2').textContent='Audio';
-  const library=document.createElement('details');library.className='reel-music-library';library.innerHTML=`<summary>Built-in Music</summary><p class="hint">${reelMusicLibrary.length?'Choose licensed music for this Reel.':'Music library coming soon. Upload your own audio for now.'}</p>`;
+  const library=document.createElement('button');library.id='reel-choose-audio';library.type='button';library.textContent='Add Audio / Choose from Library';
+  library.onclick=()=>document.dispatchEvent(new CustomEvent('navigate:workspace',{detail:{workspace:'audio'}}));
   audioCard.append(library);
+  for(const [field,label,max] of [['trimEnd','Trim end in source (seconds, 0 = full track)',86400],['fadeIn','Fade in (seconds)',30],['fadeOut','Fade out (seconds)',30]]){
+    const wrapper=document.createElement('label');wrapper.textContent=label;const input=document.createElement('input');input.id=`reel-audio-${field}`;input.type='number';input.min=0;input.max=max;input.step=.1;wrapper.append(input);audioCard.append(wrapper);
+  }
   q('reel-audio-upload-trigger').textContent='Choose Audio File';
   q('reel-audio-volume').closest('label').firstChild.nodeValue='Music Volume';
   const exportCard=q('reel-render').closest('section');exportCard.classList.add('reel-card');exportCard.querySelector('h2').textContent='Render & Publish';
@@ -91,6 +97,7 @@ async function soundtrackUI(){
   q('reel-audio-remove').hidden=!audio.assetRef; q('reel-original-muted').closest('label').hidden=audio.mode!=='original';
   q('reel-audio-offset').closest('label').hidden=audio.mode!=='music';
   q('reel-audio-upload-trigger').hidden=audio.mode!=='music';
+  for(const field of ['trimEnd','fadeIn','fadeOut'])q(`reel-audio-${field}`).value=audio[field];
   element.volume=audio.volume; element.hidden=!audio.assetRef||audio.mode!=='music';
   if(audio.assetRef!==soundtrackRef){
     element.pause();element.removeAttribute('src');element.load();if(soundtrackUrl)URL.revokeObjectURL(soundtrackUrl);
@@ -122,6 +129,10 @@ async function preparePreview(){
 function render(){
   clock.pause();cancelAnimationFrame(frame);previewMedia?.pause();playbackStarted=false;clock=new ReelClock(project);clock.seek(sceneStart(selected));
   q('reel-title').value=project.title;q('reel-total').textContent=`${totalDuration(project)} seconds`;
+  const currentFormat = `${project.width}x${project.height}`; q('reel-format').value = ({'1080x1920':'reel','1080x1350':'portrait','1080x1080':'square','1920x1080':'landscape'})[currentFormat] || 'reel';
+  q('reel-preview').style.aspectRatio = `${project.width || 1080} / ${project.height || 1920}`;
+  if (q('reel-canvas').width !== (project.width || 1080)) q('reel-canvas').width = project.width || 1080;
+  if (q('reel-canvas').height !== (project.height || 1920)) q('reel-canvas').height = project.height || 1920;
   q('reel-project-summary').textContent=`${project.scenes.length} ${project.scenes.length===1?'Scene':'Scenes'} • ${totalDuration(project)} sec • 9:16${validRender(project)?' • Reel ready':''}`;
   const s=project.scenes[selected];q('reel-controls').hidden=!s;
   document.getElementById('reel-selected-summary').textContent=s?`Scene ${selected+1} of ${project.scenes.length} · ${s.duration}s · ${s.visualType.replaceAll('-',' ')} · ${s.motion.replaceAll('-',' ')} · ${s.transition} · ${project.audio?.mode==='none'?'No audio':project.audio?.mode==='original'?'Original video audio':'Soundtrack'}`:'Select or add a scene to edit it.';
@@ -174,6 +185,7 @@ document.getElementById('reel-reset').onclick=async()=>{
   if(renderRef)await removeCalendarAsset(renderRef);
 };
 q('reel-title').onchange=()=>{project.title=q('reel-title').value||'Untitled Reel';save();};
+q('reel-format').onchange=()=>{const next={reel:[1080,1920,'9:16'],portrait:[1080,1350,'4:5'],square:[1080,1080,'1:1'],landscape:[1920,1080,'16:9']}[q('reel-format').value];if(!next)return;project.width=next[0];project.height=next[1];project.aspectRatio=next[2];q('reel-canvas').width=next[0];q('reel-canvas').height=next[1];clearCompleted();save();render();q('reel-render-status').textContent=`Format changed to ${next[0]} × ${next[1]}. Render again for a new MP4.`;};
 q('reel-source').onchange=()=>{project.sourceText=q('reel-source').value;save();};
 bind('reel-add','onclick',()=>{pause();project=addScene(project);selected=project.scenes.length-1;save();render();});
 ['reel-headline','reel-body','reel-duration','reel-transition','reel-visual-direction','reel-visual-type','reel-background'].forEach(id=>q(id).onchange=update);
@@ -184,8 +196,7 @@ q('reel-restart').onclick=()=>{playbackStarted=true;clock.restart();if(ready)pre
 q('reel-audio-upload-trigger').onclick=()=>q('reel-audio-upload').click();
 q('reel-audio-upload').onchange=async event=>{
   const file=event.target.files[0];event.target.value='';if(!file)return;
-  if(!['audio/mpeg','audio/mp3','audio/wav','audio/x-wav','audio/ogg','audio/mp4','audio/aac','audio/webm'].includes(file.type)||!q('reel-music-preview').canPlayType(file.type)){q('reel-audio-status').textContent='Use a browser-supported MP3, WAV, AAC, Ogg or M4A audio file.';return;}
-  try{const assetRef=await saveReelUploadAsset(file);project.audio={...normalizeAudio(project.audio),mode:'music',assetRef,filename:file.name};save();render();q('reel-audio-status').textContent='Soundtrack uploaded. It plays once and stops with the Reel.';}catch(error){q('reel-audio-status').textContent=error.message;}
+  try{const track=await audioLibrary.upload(file);project.audio={...normalizeAudio(project.audio),mode:'music',assetRef:track.assetRef,filename:track.title,offset:0,trimEnd:0};save();render();document.dispatchEvent(new CustomEvent('audio-library:updated'));q('reel-audio-status').textContent='Audio saved to your library and added to this Reel.';navigator.storage?.persist?.().catch(()=>{});}catch(error){q('reel-audio-status').textContent=error.message;}finally{event.target.value='';}
 };
 for(const id of ['reel-audio-mode','reel-audio-volume','reel-audio-offset','reel-original-muted'])q(id).onchange=()=>{project.audio=normalizeAudio({ ...project.audio,mode:q('reel-audio-mode').value,volume:q('reel-audio-volume').value,offset:q('reel-audio-offset').value,originalMuted:q('reel-original-muted').checked });save();render();};
 q('reel-audio-remove').onclick=()=>{project.audio=normalizeAudio({...project.audio,mode:'none',assetRef:'',filename:'',offset:0});save();render();};
@@ -222,7 +233,7 @@ window.addEventListener('pagehide',()=>{renderAbort?.abort();cancelAnimationFram
 render();
 
 q('reel-generate').onclick=async()=>{if(project.scenes.length&&!confirm('Replace existing Reel scenes?'))return;const button=q('reel-generate'),status=q('reel-ai-status'),content=q('reel-ai-content').value.trim();if(!content){status.textContent='Add a Reel topic or content before generating scenes.';return;}button.disabled=true;status.textContent='Generating Reel scenes...';try{const response=await fetch('/api/reels/plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({content,targetDuration:Number(q('reel-target').value),style:q('reel-style').value})});const data=await response.json();if(!response.ok)throw new Error(data.error?.message||'Reel planning failed.');project=applyReelPlan(project,data.plan,{content,style:q('reel-style').value});selected=0;save();render();status.textContent='Reel scenes generated.'}catch(error){status.textContent=error.message}finally{button.disabled=false}};
-q('reel-generate-visual').onclick=async()=>{const s=project.scenes[selected],b=q('reel-generate-visual'),status=q('reel-visual-status');b.disabled=true;status.textContent='Generating visual...';try{const r=await fetch('/api/reels/visual',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({scene:s})}),d=await r.json();if(!r.ok)throw new Error(d.error?.message||'Visual generation failed.');const blob=await (await fetch(d.image)).blob(); const nextRef=await saveReelVisualAsset(new File([blob],blob.type==='image/svg+xml'?'reel-visual.svg':'reel-visual.png',{type:blob.type||'image/png'})); s.visualAssetRef=nextRef;save();render();status.textContent='Visual ready.'}catch(e){status.textContent=e.message}finally{b.disabled=false}};
+q('reel-generate-visual').onclick=async()=>{const s=project.scenes[selected],b=q('reel-generate-visual'),status=q('reel-visual-status'),brandContext=activeBrandContext();b.disabled=true;status.textContent='Generating visual...';try{const r=await fetch('/api/reels/visual',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({scene:s,brandContext})}),d=await r.json();if(!r.ok)throw new Error(d.error?.message||'Visual generation failed.');if(activeBrandContext().brandId!==brandContext.brandId)throw new Error('The active brand changed while generating. Generate the Reel visual again for the current brand.');const blob=await (await fetch(d.image)).blob(); const nextRef=await saveReelVisualAsset(new File([blob],blob.type==='image/svg+xml'?'reel-visual.svg':'reel-visual.png',{type:blob.type||'image/png'})); s.visualAssetRef=nextRef;save();render();status.textContent='Visual ready.'}catch(e){status.textContent=e.message}finally{b.disabled=false}};
 q('reel-upload-trigger').onclick=()=>q('reel-upload-media').click();q('reel-upload-media').onchange=async e=>{const file=e.target.files[0],s=project.scenes[selected],status=q('reel-visual-status');if(!file)return;if(!['image/png','image/jpeg','image/webp','video/mp4'].includes(file.type)){status.textContent='Use PNG, JPEG, WebP, or MP4 media.';return}try{const ref=await saveReelUploadAsset(file);s.visualAssetRef=ref;s.visualMediaType=file.type.startsWith('video/')?'video':'image';save();render();status.textContent='Media uploaded.'}catch(error){status.textContent=error.message}};
 const creation=q('reel-creation-mode'), animation=q('reel-animation-mode');
 const describe=document.createElement('textarea'); describe.id='reel-describe-scenes'; describe.rows=6; describe.placeholder='Describe each scene exactly as you want it...';
@@ -289,3 +300,9 @@ document.addEventListener('reel:open-calendar-project', event => {
     document.dispatchEvent(new Event('navigate:reels'));
   } catch(error) { detail.completion?.reject(error); }
 });
+
+for(const field of ['trimEnd','fadeIn','fadeOut'])q(`reel-audio-${field}`).onchange=()=>{project.audio=normalizeAudio({...project.audio,[field]:q(`reel-audio-${field}`).value});save();render();};
+document.addEventListener('audio-library:select',event=>{pause();const track=event.detail;project.audio=normalizeAudio({...project.audio,mode:'music',assetRef:track.assetRef,filename:track.title,offset:0,trimEnd:0});save();render();document.dispatchEvent(new CustomEvent('navigate:reels'));q('reel-audio-status').textContent='Library audio added to this Reel.';});
+document.addEventListener('audio-library:preview',pause);
+
+document.addEventListener('workspace:changed',event=>{if(event.detail.workspace==='audio'){pause();q('reel-rendered-video').pause();}});

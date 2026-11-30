@@ -2,7 +2,7 @@ import { navigateToWorkspace } from './navigation.js';
 const $ = id => document.getElementById(id);
 const key = 'upplai-design-studio-disclosures';
 function rememberDetails(detail) { try { const saved = JSON.parse(sessionStorage.getItem(key) || '{}'); detail.open = saved[detail.id] ?? detail.open; detail.addEventListener('toggle', () => { saved[detail.id] = detail.open; sessionStorage.setItem(key, JSON.stringify(saved)); }); } catch {} }
-function disclosure(id, summary, nodes) { const first = nodes.find(Boolean); if (!first || $(id)) return; const detail = document.createElement('details'); detail.id = id; detail.className = 'ux-disclosure'; const label = document.createElement('summary'); label.textContent = summary; detail.append(label); const host = first.closest('#ai-designer-panel') || first.parentElement; host.insertBefore(detail, first); nodes.filter(Boolean).forEach(node => detail.append(node)); rememberDetails(detail); }
+function disclosure(id, summary, nodes) { const first = nodes.find(Boolean); if (!first || $(id)) return; const detail = document.createElement('details'); detail.id = id; detail.className = 'ux-disclosure'; const label = document.createElement('summary'); label.textContent = summary; detail.append(label); const host = first.closest('#ai-designer-panel') || first.parentElement; let anchor = first; while (anchor.parentElement && anchor.parentElement !== host) anchor = anchor.parentElement; host.insertBefore(detail, anchor); nodes.filter(Boolean).forEach(node => detail.append(node)); rememberDetails(detail); }
 // Keep the important copy inputs visible; put secondary AI Designer choices behind named, accessible disclosures.
 const designer = $('ai-designer-panel');
 if (designer) {

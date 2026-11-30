@@ -17,6 +17,9 @@ import {
   nextRowOrder,
   updateManualRow,
   deleteCalendarRow,
+  deleteCalendarRows,
+  bulkEditCalendarRows,
+  bulkFieldValue,
   shouldConfirmCalendarReplacement
 } from '../src/calendar.js';
 
@@ -88,6 +91,27 @@ test('deleting one calendar row preserves remaining rows and their orders', () =
   assert.deepEqual(remaining.map(row => row.order), [0, 2, 3]);
   assert.equal(nextRowOrder(remaining), 4);
   assert.deepEqual(deleteCalendarRow(rows, 'missing'), rows);
+});
+
+test('bulk deletion removes only selected stable IDs', () => {
+  const rows = [{ id: 'dec-1', order: 0 }, { id: 'nov-1', order: 1 }, { id: 'dec-2', order: 2 }, { id: 'nov-2', order: 3 }];
+  assert.deepEqual(deleteCalendarRows(rows, new Set(['dec-1', 'dec-2'])).map(row => row.id), ['nov-1', 'nov-2']);
+});
+
+test('bulk edit changes only explicit AI fields and preserves unrelated post data', () => {
+  const base = createManualRow({ date: '2026-12-01', headline: 'Original', supportingCopy: 'Keep this copy', cta: 'Keep CTA', style: 'OpenAI Style', visualStyle: 'editorial', subjectType: 'none', composition: 'left', quality: 'draft' }).row;
+  const rows = [base, { ...base, id: 'second', headline: 'Second', ai: { ...base.ai, visualStyle: 'minimal', composition: 'center' } }, { ...base, id: 'third', headline: 'Third', ai: { ...base.ai, visualStyle: 'illustration' } }];
+  const changed = bulkEditCalendarRows(rows, new Set([base.id, 'second', 'third']), { visualStyle: 'photorealistic' });
+  assert.ok(changed.every(row => row.ai.visualStyle === 'photorealistic'));
+  assert.deepEqual(changed.map(row => row.ai.composition), ['left', 'center', 'left']);
+  assert.deepEqual(changed.map(row => row.supportingCopy), ['Keep this copy', 'Keep this copy', 'Keep this copy']);
+  assert.deepEqual(changed.map(row => row.cta), ['Keep CTA', 'Keep CTA', 'Keep CTA']);
+});
+
+test('mixed bulk values are reported without changing fields left untouched', () => {
+  const rows = [{ id: 'one', ai: { composition: 'left' } }, { id: 'two', ai: { composition: 'center' } }, { id: 'three', ai: { composition: 'left' } }];
+  assert.deepEqual(bulkFieldValue(rows, new Set(['one', 'two', 'three']), 'composition'), { value: '', mixed: true });
+  assert.deepEqual(bulkEditCalendarRows(rows, new Set(['one', 'two', 'three']), { quality: 'premium' }).map(row => row.ai.composition), ['left', 'center', 'left']);
 });
 
 test('calendar replacement protection applies only to nonempty valid imports', () => {

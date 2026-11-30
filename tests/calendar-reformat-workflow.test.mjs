@@ -17,8 +17,8 @@ test('Calendar edit replaces stale Create state with row copy, style, logo and p
   assert.match(app, /supportingCopy: row\.supportingCopy \?\? saved\.supportingCopy \?\? ''/);
   assert.match(app, /cta: row\.cta \?\? saved\.cta \?\? ''/);
   assert.match(app, /style: row\.style \|\| saved\.style \|\| defaults\.style/);
-  assert.match(app, /logo: saved\.logo \|\| row\.logo \|\| defaults\.logo/);
-  assert.match(app, /placement: saved\.placement \|\| row\.placement \|\| defaults\.placement/);
+  assert.match(app, /logo: saved\.logo \|\| row\.logo \|\| \(row\.logoVisibility === 'hidden' \? 'off' : 'on'\)/);
+  assert.match(app, /placement: saved\.placement \|\| row\.placement \|\| row\.logoPlacement \|\| defaults\.placement/);
   assert.match(app, /populateCalendarForm\(row \|\| \{ style \}\)/);
 });
 

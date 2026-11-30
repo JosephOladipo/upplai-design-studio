@@ -1,3 +1,5 @@
+import { normalizeVisualPreferences } from './artwork-policy.mjs';
+import { instructionText } from './instruction-limits.js';
 // Server-side normalization for the text-only Brand Kit context used by AI planning.
 const colorKeys = ['primary', 'secondary', 'accent', 'dark', 'light'];
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -10,11 +12,11 @@ export function normalizeBrandContext(value) {
   const brandName = text(value.brandName);
   const heading = text(value.fonts?.heading);
   const body = text(value.fonts?.body);
-  const aiInstruction = text(value.aiInstruction);
+  const aiInstruction = instructionText(value.aiInstruction ?? '', 'Brand AI Instructions');
 
   if (!safeName(brandName) || !safeFont(heading) || !safeFont(body)) return null;
 
-  if (aiInstruction.length > 2000) return null;
+
 
   const colors = {};
 
@@ -28,6 +30,8 @@ export function normalizeBrandContext(value) {
 
   return {
     brandName,
+    ...(value.brandId ? {brandId:String(value.brandId).slice(0,100)} : {}),
+    ...(value.visualPreferences ? {visualPreferences:normalizeVisualPreferences(value.visualPreferences)} : {}),
     aiInstruction,
     colors,
     fonts: {
@@ -43,7 +47,7 @@ export function brandVisualDirection(brand) {
   const { colors, fonts } = brand;
 
   const baseDirection =
-    `Active brand visual direction: ${JSON.stringify(brand.brandName)}. ` +
+    `Active brand visual direction: ${JSON.stringify(brand.brandName || 'Selected brand')}. ` +
     `Primary ${colors.primary}, secondary ${colors.secondary}, accent ${colors.accent}, ` +
     `dark ${colors.dark}, light ${colors.light}. ` +
     `Use the brand palette as a recognizable part of the visual identity while still allowing ` +

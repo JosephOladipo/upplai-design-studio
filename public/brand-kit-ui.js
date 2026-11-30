@@ -1,6 +1,8 @@
+import { normalizeVisualPreferences } from '/src/artwork-policy.mjs';
+import { setupInstructionEditor, instructionText } from '/src/instruction-limits.js';
 // Brand Kit UI: browser-local load, validation, save, reset and logo previews.
 import {
-  loadBrandKit,
+  loadBrandKit, loadBrandProfiles, createBrandProfile, selectBrandProfile,
   saveBrandKit,
   resetBrandKit,
   validateBrandKit,
@@ -29,6 +31,15 @@ const logoFields = {
   dark: document.getElementById('brandDarkLogo'),
   icon: document.getElementById('brandIconLogo')
 };
+const profileTools=document.createElement('section');profileTools.className='brand-profile-tools';
+profileTools.innerHTML='<label for="brand-profile-select">Active brand profile</label><select id="brand-profile-select"></select><button id="brand-profile-create" type="button">+ Create Brand</button><p class="hint">Each brand keeps its own identity, logos and visual preferences. Save changes here; switching brands also saves the current form.</p>';
+form.prepend(profileTools);
+const preferenceControls=document.createElement('section');preferenceControls.className='brand-visual-preferences';
+preferenceControls.innerHTML=`<h3>Brand visual direction</h3><label>Visual treatment<select id="brand-visual-policy"><option value="brand-guided">Brand Guided</option><option value="bright-luminous">Bright &amp; Luminous</option><option value="dark-premium">Dark &amp; Premium</option><option value="creative-freedom">Creative Freedom</option><option value="custom">Custom</option></select></label><label>Mandatory brightness preference<select id="brand-brightness"><option value="any">No fixed brightness</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label>Optional canvas / matte color<input id="brand-canvas-color" maxlength="7" placeholder="Leave empty to preserve generated pixels"></label><label>Custom background and style instructions<textarea id="brand-visual-instructions" rows="8" maxlength="50000"></textarea></label><label>Preferred styles (comma separated)<input id="brand-preferred-styles" placeholder="e.g. photographic, luxury, 3D"></label><label>Restricted styles (comma separated)<input id="brand-restricted-styles" placeholder="e.g. cartoon, illustration"></label><label>Logo asset preference<select id="brand-logo-preference"><option value="native">Use the selected brand's real logo</option><option value="text">Use brand-name text</option><option value="none">No logo asset</option></select></label><label>Logo default<select id="brand-logo-visibility"><option value="visible">Visible</option><option value="hidden">Hidden</option></select></label><label>Default logo placement<select id="brand-logo-placement"><option value="auto">Auto</option><option value="top-left">Top Left</option><option value="top-center">Top Center</option><option value="top-right">Top Right</option><option value="bottom-left">Bottom Left</option><option value="bottom-center">Bottom Center</option><option value="bottom-right">Bottom Right</option></select></label><p class="hint">The real logo is a native overlay. Per-post Calendar overrides inherit these defaults when set to Use Brand Default.</p>`;
+profileTools.after(preferenceControls);
+const preferenceField=id=>document.getElementById(id);
+const profileSelect=preferenceField('brand-profile-select');
+function refreshProfiles(){const record=loadBrandProfiles();profileSelect.replaceChildren(...record.profiles.map(profile=>new Option(profile.brandName,profile.brandId)));profileSelect.value=record.activeId;}
 let logos = { ...loadBrandKit().logos };
 let pendingLogoReads = [];
 
@@ -69,7 +80,7 @@ function refreshLogoPreview(key) {
     clear.type = 'button';
     clear.textContent = 'Clear';
     clear.addEventListener('click', () => {
-      logos[key] = key === 'primary' ? '/assets/upplai-logo.png' : '';
+      logos[key] = '';
       logoFields[key].value = '';
       refreshLogoPreview(key);
     });
@@ -78,7 +89,7 @@ function refreshLogoPreview(key) {
   }
   image.src = logos[key] || '';
   image.hidden = !logos[key];
-  image.nextElementSibling.hidden = !logos[key] || (key === 'primary' && logos[key] === '/assets/upplai-logo.png');
+  image.nextElementSibling.hidden = !logos[key];
 }
 
 for (const [key, input] of Object.entries(logoFields)) {
@@ -103,6 +114,8 @@ function fillForm(brandKit) {
   for (const key of Object.keys(colorFields)) setColor(key, brandKit.colors[key]);
   fields.heading.value = brandKit.fonts.heading;
   fields.body.value = brandKit.fonts.body;
+  const preferences=normalizeVisualPreferences(brandKit.visualPreferences);
+  for(const [id,value] of Object.entries({'brand-visual-policy':preferences.backgroundPolicy,'brand-brightness':preferences.brightnessPreference,'brand-canvas-color':preferences.backgroundColor,'brand-visual-instructions':preferences.backgroundInstructions,'brand-preferred-styles':preferences.preferredStyles.join(', '),'brand-restricted-styles':preferences.restrictedStyles.join(', '),'brand-logo-preference':preferences.logoPreference,'brand-logo-visibility':preferences.logoVisibility,'brand-logo-placement':preferences.logoPlacement}))preferenceField(id).value=value;
 }
 function readColors() {
   const colors = {};
@@ -121,8 +134,9 @@ function readForm() {
   return {
     ...loadBrandKit(),
     brandName: fields.brandName.value.trim(),
-aiInstruction: fields.aiInstruction.value.trim(),
+aiInstruction: fields.aiInstruction.value,
 colors,
+    visualPreferences: normalizeVisualPreferences({backgroundPolicy:preferenceField('brand-visual-policy').value,brightnessPreference:preferenceField('brand-brightness').value,backgroundColor:preferenceField('brand-canvas-color').value,backgroundInstructions:preferenceField('brand-visual-instructions').value,preferredStyles:preferenceField('brand-preferred-styles').value.split(',').map(value=>value.trim()).filter(Boolean),restrictedStyles:preferenceField('brand-restricted-styles').value.split(',').map(value=>value.trim()).filter(Boolean),logoPreference:preferenceField('brand-logo-preference').value,logoVisibility:preferenceField('brand-logo-visibility').value,logoPlacement:preferenceField('brand-logo-placement').value}),
     logos: { ...logos },
     fonts: { heading: fields.heading.value, body: fields.body.value }
   };
@@ -130,12 +144,13 @@ colors,
 
 saveButton.addEventListener('click', async () => {
   await Promise.all(pendingLogoReads);
-  const brandKit = readForm();
+  try { instructionText(fields.aiInstruction.value, 'Brand AI Instructions'); } catch(error) { showStatus(error.message); return; }
+  let brandKit;try { brandKit=readForm(); } catch(error) { showStatus(error.message);return; }
   if (!brandKit) { showStatus('Enter valid six-digit HEX values before saving.'); return; }
   if (!validateBrandKit(brandKit)) { showStatus('Please complete the required Brand Kit fields.'); return; }
-  saveBrandKit(brandKit);
+  try { saveBrandKit(brandKit); } catch { showStatus('Brand Kit could not be saved. Browser storage may be full or blocked. Your text is still in the editor; free storage and try Save again.'); return; }
   logos = { ...brandKit.logos };
-  refreshBrand();
+  refreshBrand();refreshProfiles();
   showStatus(`${brandKit.brandName} Brand Kit saved in this browser.`);
 });
 
@@ -146,7 +161,7 @@ resetButton.addEventListener('click', () => {
   fillForm(brandKit);
   Object.keys(logoFields).forEach(refreshLogoPreview);
   refreshBrand();
-  showStatus('Default Upplai Brand Kit restored.');
+  refreshProfiles();showStatus(`${brandKit.brandName} profile defaults restored. Other brands are unchanged.`);
 });
 
 const savedBrandKit = loadBrandKit();
@@ -156,3 +171,12 @@ Object.keys(logoFields).forEach(refreshLogoPreview);
 showStatus(`${savedBrandKit.brandName} Brand Kit loaded.`);
 
 
+
+setupInstructionEditor(fields.aiInstruction);
+
+setupInstructionEditor(preferenceField('brand-visual-instructions'));
+refreshProfiles();
+function displayProfile(profile){logos={...profile.logos};form.reset();fillForm(profile);Object.keys(logoFields).forEach(refreshLogoPreview);refreshProfiles();refreshBrand();showStatus(`${profile.brandName} brand profile active.`);}
+async function saveBeforeSwitch(){await Promise.all(pendingLogoReads);const profile=readForm();if(!profile)throw new Error('Correct the current brand colors before switching.');saveBrandKit(profile);pendingLogoReads=[];}
+profileSelect.addEventListener('change',async()=>{const id=profileSelect.value;try{await saveBeforeSwitch();displayProfile(selectBrandProfile(id));}catch(error){refreshProfiles();showStatus(`Brand switch stopped: ${error.message}. Current edits are still in the form.`);}});
+preferenceField('brand-profile-create').addEventListener('click',async()=>{const name=prompt('New brand name:');if(!name)return;try{await saveBeforeSwitch();displayProfile(createBrandProfile(name));}catch(error){showStatus(`Brand could not be created: ${error.message}`);}});

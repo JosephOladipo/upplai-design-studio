@@ -10,6 +10,9 @@ export const visualStyles = [
   'abstract',
   'illustration',
   '3d',
+  'monochrome',
+  'luxury',
+  'mixed-media',
   'futuristic'
 ];
 

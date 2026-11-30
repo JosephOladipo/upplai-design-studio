@@ -69,11 +69,11 @@ test('uploaded video plays only in its scene, pauses outside playback and honors
   media.audio.originalMuted=true;media.sync(timelineAt(p,1.1),true);assert.equal(media.gains.get(video).gain.value,0);
   media.sync(timelineAt(p,3.5),true);assert.equal(video.paused,true);media.sync(timelineAt(p,4.5),true);assert.equal(video.paused,true);
 });
-test('render is 1080x1920; only a supported H264/AAC MP4 container is accepted',async()=>{
+test('render uses an approved destination canvas; only a supported H264/AAC MP4 container is accepted',async()=>{
   assert.deepEqual(renderSize,{width:1080,height:1920,frameRate:30});assert.equal(mp4RecordingType({isTypeSupported:()=>false}),'');assert.match(mp4RecordingType({isTypeSupported:t=>t.includes('avc1')}),/^video\/mp4/);
   const header=new Uint8Array([0,0,0,24,102,116,121,112,105,115,111,109]);await assertMp4(new Blob([header],{type:'video/mp4'}));
   await assert.rejects(assertMp4(new Blob(['not a movie'],{type:'video/mp4'})));await assert.rejects(assertMp4(new Blob([header],{type:'video/webm'})));
-  const source=fs.readFileSync('src/reel-renderer.js','utf8');assert.match(source,/new MediaRecorder\(stream/);assert.match(source,/video.videoWidth !== 1080/);assert.match(source,/video.videoHeight !== 1920/);assert.match(source,/verifyVideo\(blob, total\)/);
+  const source=fs.readFileSync('src/reel-renderer.js','utf8');assert.match(source,/new MediaRecorder\(stream/);assert.match(source,/reelRenderDimensions/);assert.match(source,/video.videoWidth !== expectedSize.width/);assert.match(source,/video.videoHeight !== expectedSize.height/);assert.match(source,/verifyVideo\(blob, total, dimensions\)/);
 });
 test('no download before valid completed render; every video edit invalidates output',()=>{
   const p=project();assert.equal(validRender(p),false);p.render={assetRef:'reel-render:mp4',mimeType:'video/mp4',fingerprint:fingerprint(p)};assert.equal(validRender(p),true);

@@ -1,5 +1,8 @@
 import { attachedMediaInput } from './publishing-vision.js';
-import { loadCalendarAsset, savePublishingMedia } from '/src/calendar-assets.js';
+import { loadCalendarAsset, savePublishingMedia, saveMediaVariant, loadMediaVariant } from '/src/calendar-assets.js';
+import { mountResizeEditor } from '/src/resize-editor.mjs';
+import { platformFitRecommendations, imageDimensions, initialResizeTransform, renderResizedImage, assertImageDimensions } from '/src/media-resize.mjs';
+import { formatPresets } from '/src/design-format.js';
 import { previewPngBlob } from '/src/export.js';
 import { brand } from '/src/brand.js';
 import { showProcessing, updateProcessing, hideProcessing } from '/src/processing.js';
@@ -15,6 +18,7 @@ const state = {
   generatedFile: null,
   generatedPreviewUrl: null,
   mediaRef: '',
+  approvedVariants: {},
   carouselSlides: [],
   carouselFiles: [],
   carouselIndex: 0,
@@ -47,11 +51,15 @@ const mediaDropzone = q('publishing-media-dropzone');
 const turnIntoReel = q('publishing-turn-into-reel');
 const modeSelect = q('publishing-mode');
 const altText = q('publishing-alt-text');
+const resizeHost = document.createElement('section'); resizeHost.id = 'publishing-resize-editor'; resizeHost.hidden = true;
+const resizeTrigger = document.createElement('button'); resizeTrigger.id = 'publishing-resize-media'; resizeTrigger.type = 'button'; resizeTrigger.textContent = 'Prepare Media for Each Platform';
+const resizePanel = document.createElement('section'); resizePanel.id = 'publishing-resize-panel'; resizePanel.hidden = true;
+q('publishing-media').after(resizeTrigger, resizePanel, resizeHost);
 const supportedManualMedia = new Set(['image/png','image/jpeg','image/webp','video/mp4','video/quicktime','video/webm']);
 const bytesLabel = bytes => `${(bytes / 1024 / 1024).toFixed(bytes >= 1024 * 1024 ? 1 : 2)} MB`;
 const PUBLISHING_RECOVERY_KEY = 'upplai-design-studio-publishing-draft';
-function savePublishingDraft() { try { localStorage.setItem(PUBLISHING_RECOVERY_KEY, JSON.stringify({ caption: caption.value, instruction: q('publishing-ai-instruction').value, altText: altText.value, captionMode: state.captionMode, altTextMode: state.altTextMode, mode: modeSelect.value, date: q('publishing-date').value, time: q('publishing-time').value, channels: [...state.channels], tab: managementStatusName || 'composer', generatedRef: state.generatedRef || '', mediaRef: state.mediaRef || '', mediaSource: state.mediaSource, existingMedia: state.existingMedia, contentContext: state.contentContext, platformCaptions: state.platformCaptions, platformAltText: state.platformAltText, slideAltText: state.slideAltText, linkedinDocumentTitle: state.linkedinDocumentTitle })); } catch { /* files and media are intentionally excluded */ } }
-function restorePublishingDraft() { try { const saved = JSON.parse(localStorage.getItem(PUBLISHING_RECOVERY_KEY)); if (!saved || typeof saved !== 'object') return; caption.value = String(saved.caption || ''); q('publishing-ai-instruction').value = String(saved.instruction || ''); altText.value = String(saved.altText || ''); state.captionMode = saved.captionMode === 'platform' ? 'platform' : 'generic'; state.altTextMode = saved.altTextMode === 'platform' ? 'platform' : 'generic'; modeSelect.value = saved.mode === 'schedule' ? 'schedule' : 'now'; q('publishing-date').value = String(saved.date || ''); q('publishing-time').value = String(saved.time || ''); (saved.channels || []).forEach(id => state.channels.add(id)); state.generatedRef = String(saved.generatedRef || '') || null; state.mediaRef = saved.mediaRef || ''; state.mediaSource = saved.mediaSource || (state.generatedRef ? 'generated' : 'none'); state.existingMedia = saved.existingMedia || null; state.contentContext = saved.contentContext || {}; state.platformCaptions = saved.platformCaptions || {}; state.platformAltText = saved.platformAltText || {}; state.slideAltText = saved.slideAltText || []; state.linkedinDocumentTitle = String(saved.linkedinDocumentTitle || ''); managementStatusName = ['scheduled','sent'].includes(saved.tab) ? saved.tab : 'composer'; } catch { /* invalid recovery data is ignored */ } }
+function savePublishingDraft() { try { localStorage.setItem(PUBLISHING_RECOVERY_KEY, JSON.stringify({ caption: caption.value, instruction: q('publishing-ai-instruction').value, altText: altText.value, captionMode: state.captionMode, altTextMode: state.altTextMode, mode: modeSelect.value, date: q('publishing-date').value, time: q('publishing-time').value, channels: [...state.channels], tab: managementStatusName || 'composer', generatedRef: state.generatedRef || '', mediaRef: state.mediaRef || '', mediaSource: state.mediaSource, existingMedia: state.existingMedia, contentContext: state.contentContext, platformCaptions: state.platformCaptions, platformAltText: state.platformAltText, slideAltText: state.slideAltText, linkedinDocumentTitle: state.linkedinDocumentTitle, approvedVariants: state.approvedVariants })); } catch { /* files and media are intentionally excluded */ } }
+function restorePublishingDraft() { try { const saved = JSON.parse(localStorage.getItem(PUBLISHING_RECOVERY_KEY)); if (!saved || typeof saved !== 'object') return; caption.value = String(saved.caption || ''); q('publishing-ai-instruction').value = String(saved.instruction || ''); altText.value = String(saved.altText || ''); state.captionMode = saved.captionMode === 'platform' ? 'platform' : 'generic'; state.altTextMode = saved.altTextMode === 'platform' ? 'platform' : 'generic'; modeSelect.value = saved.mode === 'schedule' ? 'schedule' : 'now'; q('publishing-date').value = String(saved.date || ''); q('publishing-time').value = String(saved.time || ''); (saved.channels || []).forEach(id => state.channels.add(id)); state.generatedRef = String(saved.generatedRef || '') || null; state.mediaRef = saved.mediaRef || ''; state.mediaSource = saved.mediaSource || (state.generatedRef ? 'generated' : 'none'); state.existingMedia = saved.existingMedia || null; state.contentContext = saved.contentContext || {}; state.platformCaptions = saved.platformCaptions || {}; state.platformAltText = saved.platformAltText || {}; state.slideAltText = saved.slideAltText || []; state.linkedinDocumentTitle = String(saved.linkedinDocumentTitle || ''); state.approvedVariants = saved.approvedVariants || {}; managementStatusName = ['scheduled','sent'].includes(saved.tab) ? saved.tab : 'composer'; } catch { /* invalid recovery data is ignored */ } }
 
 q('publishing-timezone').textContent = `Timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
 restorePublishingDraft();
@@ -70,6 +78,87 @@ function validPublishingMedia(value) { return Array.isArray(value) ? value.lengt
 function mediaLog(label, reference, value) { const files = Array.isArray(value) ? value : [value]; console.info(label, { reference: reference || '', fileType: files.map(file => file?.type || '').join(','), fileSize: files.map(file => Number(file?.size || 0)).join(',') }); }
 function invalidateLinkedinDocument() { state.linkedinDocument = null; }
 function isCarousel() { return Boolean(state.carouselFiles.length || state.carouselSlides.length); }
+function selectedResizePlatform() { const channel = selectedPlatforms()[0]; return String(channel?.service || 'platform'); }
+function resizePresetFor(channel) {
+  const recommended = platformFitRecommendations(String(channel?.service || 'platform'), 'image')[0];
+  return formatPresets.find(item => item.id === recommended) || formatPresets.find(item => item.id === 'portrait');
+}
+function sourceVariantRef() { return state.mediaRef || 'publishing-source'; }
+function clearPreparedVariants() { state.approvedVariants = {}; resizePanel.hidden = true; resizePanel.replaceChildren(); resizeHost.hidden = true; resizeHost.replaceChildren(); }
+async function sourceImageDimensions() { return imageDimensions(state.media); }
+async function renderPreparedVariants() {
+  const destinations = selectedPlatforms();
+  resizePanel.hidden = !destinations.length;
+  resizePanel.replaceChildren();
+  if (!destinations.length) { resizePanel.hidden = true; return; }
+  const source = await sourceImageDimensions();
+  const heading = document.createElement('div'); heading.className = 'publishing-resize-heading';
+  heading.innerHTML = '<div><strong>Prepare Media for Each Platform</strong><small>Original remains unchanged. Review and approve each destination before publishing.</small></div>';
+  const prepareAll = makeButton('publishing-resize-all', 'Automatically resize all', async () => {
+    prepareAll.disabled = true;
+    try { for (const channel of selectedPlatforms()) await prepareDestination(channel); await renderPreparedVariants(); savePublishingDraft(); }
+    catch (error) { out.textContent = error.message || 'Could not prepare the selected destinations.'; }
+    finally { prepareAll.disabled = false; }
+  });
+  heading.append(prepareAll); resizePanel.append(heading);
+  const grid = document.createElement('div'); grid.className = 'publishing-resize-destinations';
+  for (const channel of destinations) {
+    const variant = state.approvedVariants[channel.key]; const preset = resizePresetFor(channel);
+    const card = document.createElement('article'); card.className = `publishing-resize-destination ${variant?.status || 'not-prepared'}`;
+    const title = document.createElement('strong'); title.textContent = channelLabel(channel);
+    const meta = document.createElement('small'); meta.textContent = `${source.width} × ${source.height} original → ${preset.width} × ${preset.height} recommended`;
+    const preview = document.createElement('div'); preview.className = 'publishing-resize-preview';
+    if (variant?.assetRef) {
+      const stored = await loadMediaVariant(variant.assetRef);
+      if (stored?.blob) { const image = document.createElement('img'); const previewUrl = URL.createObjectURL(stored.blob); image.src = previewUrl; image.onload = image.onerror = () => URL.revokeObjectURL(previewUrl); image.alt = `${channelLabel(channel)} prepared preview`; preview.append(image); }
+      else { variant.status = 'failed'; variant.error = 'The saved local variant is unavailable.'; }
+    }
+    if (!preview.children.length) preview.textContent = variant?.status === 'preparing' ? 'Preparing…' : 'Not prepared';
+    const status = document.createElement('small'); status.className = 'publishing-resize-status';
+    status.textContent = variant?.status === 'approved' ? `Approved · ${variant.width} × ${variant.height}` : variant?.status === 'ready' ? `Ready for review · ${variant.width} × ${variant.height}` : variant?.status === 'failed' ? (variant.error || 'Preparation failed') : 'Not prepared';
+    const crop = document.createElement('small'); crop.className = 'publishing-resize-crop';
+    if (variant?.transform) crop.textContent = `Framing: ${variant.transform.mode}, ${Math.round((variant.transform.zoom || 1) * 100)}% zoom`;
+    const actions = document.createElement('div'); actions.className = 'publishing-resize-actions';
+    actions.append(makeButton('', variant ? 'Adjust' : 'Prepare', () => openDestinationResize(channel).catch(error => { out.textContent = error.message || 'Resize editor could not be opened.'; })));
+    if (variant?.status === 'ready') actions.append(makeButton('', 'Approve', () => { variant.status = 'approved'; variant.approvedAt = new Date().toISOString(); savePublishingDraft(); renderPreparedVariants(); }));
+    if (variant?.status === 'approved') actions.append(makeButton('', 'Approved', () => {}));
+    if (variant) actions.append(makeButton('', 'Remove', () => { delete state.approvedVariants[channel.key]; savePublishingDraft(); renderPreparedVariants(); }));
+    card.append(title, meta, preview, status, crop, actions); grid.append(card);
+  }
+  resizePanel.append(grid);
+}
+async function prepareDestination(channel) {
+  if (!(state.media instanceof Blob) || !state.media.type.startsWith('image/')) throw new Error('Choose an image before preparing a platform variant.');
+  const source = await sourceImageDimensions(), target = resizePresetFor(channel);
+  const transform = initialResizeTransform(source, target, 'fit');
+  state.approvedVariants[channel.key] = { status: 'preparing', sourceRef: sourceVariantRef(), platform: String(channel.service || 'platform'), width: target.width, height: target.height, preset: target.id };
+  await renderPreparedVariants();
+  try {
+    const blob = await assertImageDimensions(await renderResizedImage(state.media, transform), target);
+    const ref = `publishing-resize:${sourceVariantRef()}:${channel.key}:${Date.now()}`;
+    await saveMediaVariant(ref, { originalAssetRef: sourceVariantRef(), blob, transform, preset: target.id, platform: String(channel.service || '') });
+    state.approvedVariants[channel.key] = { assetRef: ref, sourceRef: sourceVariantRef(), platform: String(channel.service || ''), width: target.width, height: target.height, preset: target.id, transform, status: 'ready', preparedAt: new Date().toISOString() };
+  } catch (error) { state.approvedVariants[channel.key] = { status: 'failed', sourceRef: sourceVariantRef(), error: error.message || 'Image rendering failed.' }; throw error; }
+}
+async function openDestinationResize(channel) {
+  if (!(state.media instanceof Blob) || !state.media.type.startsWith('image/')) throw new Error('Choose an image before preparing a platform variant.');
+  const existing = state.approvedVariants[channel.key], target = existing ? { id: existing.preset, width: existing.width, height: existing.height } : resizePresetFor(channel);
+  await mountResizeEditor(resizeHost, { blob: state.media, platform: channelLabel(channel), initial: existing?.transform ? { ...existing.transform, target } : { target }, onSave: async ({ blob, transform, target: savedTarget, preset }) => {
+    const ref = `publishing-resize:${sourceVariantRef()}:${channel.key}:${Date.now()}`;
+    await assertImageDimensions(blob, savedTarget);
+    await saveMediaVariant(ref, { originalAssetRef: sourceVariantRef(), blob, transform, preset, platform: String(channel.service || '') });
+    // A changed crop is deliberately never treated as still approved.
+    state.approvedVariants[channel.key] = { assetRef: ref, sourceRef: sourceVariantRef(), platform: String(channel.service || ''), width: savedTarget.width, height: savedTarget.height, preset, transform, status: 'ready', preparedAt: new Date().toISOString() };
+    savePublishingDraft(); await renderPreparedVariants();
+  } });
+}
+async function openPublishingResize() {
+  if (isCarousel()) { out.textContent = 'Choose Resize Slide in Carousel Studio before preparing a multi-image carousel for Publishing.'; return; }
+  if (!(state.media instanceof Blob) || !state.media.type.startsWith('image/')) { out.textContent = state.media?.type?.startsWith('video/') ? 'Video aspect ratios are selected and rendered in Reel Builder. A browser-only publisher cannot re-encode a safe MP4 crop.' : 'Choose an image before preparing a platform variant.'; return; }
+  if (!selectedPlatforms().length) throw new Error('Select at least one Buffer channel before preparing destination variants.');
+  await renderPreparedVariants();
+}
+resizeTrigger.onclick = () => openPublishingResize().catch(error => { out.textContent = error.message || 'Resize editor could not be opened.'; });
 function renderLinkedinDocumentControl() { const host = q('publishing-linkedin-document'); if (!host) return; const linkedIn = isCarousel() && selectedPlatforms().some(channel => channel.service === 'linkedin'); host.hidden = !linkedIn; if (!linkedIn) return; const input = q('publishing-linkedin-document-title'); const derived = state.contentContext.headline || caption.value.split(/\r?\n/).find(line => line.trim()) || 'Upplai Carousel'; if (!state.linkedinDocumentTitle) state.linkedinDocumentTitle = linkedinDocumentTitle(derived); input.value = state.linkedinDocumentTitle; }
 function renderCaptionPrompts(selectedId = '') { const select = q('caption-prompt-select'); if (!select) return; const prompts = loadSavedCaptionPrompts(); select.replaceChildren(new Option('Select Saved Prompt', ''), ...prompts.map(item => new Option(item.name, item.id))); select.value = selectedId; }
 function selectedCaptionPrompt() { const id = q('caption-prompt-select')?.value; return loadSavedCaptionPrompts().find(item => item.id === id) || null; }
@@ -196,15 +285,16 @@ function syncModeControl() {
 
 async function loadChannels() {
   const retry = q('publishing-retry-channels'); retry.hidden = true;
+  let data = null;
   try {
     const response = await fetch('/api/buffer/channels');
-    const data = await response.json();
+    data = await response.json();
     if (!response.ok) throw new Error('Channel loading failed');
 
     const channels = data.channels || [];
     q('publishing-status').textContent = `${channels.length} channel${channels.length === 1 ? '' : 's'} connected`;
     const connectionHost = q('publishing-connections');
-    connectionHost.replaceChildren(...(data.connections || []).map(connection => { const item = document.createElement('small'); item.className = `publishing-connection ${connection.status || 'connected'}`; item.textContent = `${connection.name} · ${connection.status === 'connected' ? `Connected · ${connection.channelCount} channels` : 'Connection error'}`; return item; }));
+    connectionHost.replaceChildren(...(data.connections || []).map(connection => { const item = document.createElement('small'); item.className = `publishing-connection ${connection.status || 'connected'}`; item.textContent = `${connection.name} · ${connection.status === 'connected' ? `Connected · ${connection.channelCount} channels` : (connection.error || 'Buffer channel retrieval failed.')}`; return item; }));
     if (data.duplicates?.length) connectionHost.append(Object.assign(document.createElement('small'), { className: 'publishing-connection warning', textContent: `${data.duplicates.length} duplicate destination hidden to prevent double publishing.` }));
     state.channelLabels.clear(); state.channelData.clear();
     q('publishing-channels').replaceChildren(...channels.map((channel) => {
@@ -222,15 +312,18 @@ async function loadChannels() {
       name.textContent = channel.name || 'Connected channel';
       copy.append(service, name);
       input.checked = state.channels.has(key);
-      input.onchange = () => { input.checked ? state.channels.add(key) : state.channels.delete(key); savePublishingDraft(); renderCopyWorkspaces(); renderLinkedinDocumentControl(); };
+      input.onchange = () => { input.checked ? state.channels.add(key) : state.channels.delete(key); savePublishingDraft(); renderCopyWorkspaces(); renderLinkedinDocumentControl(); if (!resizePanel.hidden) renderPreparedVariants().catch(() => {}); };
       state.channelLabels.set(key, channelLabel(channel));
       state.channelData.set(key, channel);
       row.append(input, copy);
       return row;
     }));
+    const activeKeys = new Set([...state.channelData.keys()]);
+    for (const key of state.channels) if (!activeKeys.has(key)) state.channels.delete(key);
+    savePublishingDraft();
     renderLinkedinDocumentControl();
   } catch (error) {
-    q('publishing-status').textContent = 'Unable to load connected channels.';
+    q('publishing-status').textContent = data?.error?.message || 'Unable to load connected channels.';
     const connectionHost = q('publishing-connections');
     if (connectionHost) connectionHost.replaceChildren(Object.assign(document.createElement('small'), { className: 'publishing-connection error', textContent: 'Connection error. Retry channel loading to continue.' }));
     q('publishing-channels').replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'No channels are available. Caption, media, and other composer controls remain available.' })); renderLinkedinDocumentControl();
@@ -285,6 +378,38 @@ async function uploadOnce() {
   }
 }
 
+async function uploadApprovedVariants(selected) {
+  const requested = selected.map(channel => [channel.key, state.approvedVariants[channel.key]]).filter(([, variant]) => variant);
+  if (!requested.length) return {};
+  // Once a resize is explicitly approved for any selected destination, every
+  // selected destination must have an approved variant. This prevents a
+  // hidden fallback to the original asset.
+  const missing = selected.filter(channel => !state.approvedVariants[channel.key]);
+  if (missing.length) throw new Error(`Prepare and approve media for every selected channel before publishing. Missing: ${missing.map(channelLabel).join(', ')}.`);
+  const result = {};
+  const hostedByAsset = new Map();
+  for (const [destination, variant] of requested) {
+    if (variant.status !== 'approved') throw new Error(`Review and approve the prepared media for ${state.channelLabels.get(destination) || destination} before publishing.`);
+    if (variant.sourceRef !== sourceVariantRef()) throw new Error(`The approved media for ${state.channelLabels.get(destination) || destination} belongs to an older source image. Prepare it again.`);
+    const stored = await loadMediaVariant(variant.assetRef);
+    if (!stored?.blob || !stored.blob.size) throw new Error(`Approved media for ${destination} is missing from this browser. Reopen Resize and prepare it again.`);
+    if (!/^image\/(png|jpeg|webp)$/i.test(stored.blob.type)) throw new Error(`Approved media for ${destination} has an unsupported image type.`);
+    const dimensions = await imageDimensions(stored.blob);
+    if (dimensions.width !== variant.width || dimensions.height !== variant.height) throw new Error(`Approved media for ${destination} no longer matches its saved dimensions. Prepare it again.`);
+    if (hostedByAsset.has(variant.assetRef)) { result[destination] = hostedByAsset.get(variant.assetRef); continue; }
+    const form = new FormData(); form.append('media', new File([stored.blob], `upplai-${variant.preset || 'resize'}-${dimensions.width}x${dimensions.height}.png`, { type: stored.blob.type }));
+    let response, data;
+    try { response = await fetch('/api/media/upload', { method: 'POST', body: form }); data = await response.json(); }
+    catch { throw new Error(`Could not reach the public-media host for ${destination}. The approved variant remains saved locally.`); }
+    if (!response.ok || typeof data?.media?.url !== 'string' || !/^https:\/\//i.test(data.media.url)) throw new Error(`Approved media for ${destination} could not be hosted publicly. ${data?.error?.message || 'Configure Cloudinary and retry.'}`.trim());
+    if (data.media.mimeType && !/^image\/(png|jpeg|webp)$/i.test(data.media.mimeType)) throw new Error(`The public-media host returned an incompatible type for ${destination}.`);
+    if (Number(data.media.width) !== dimensions.width || Number(data.media.height) !== dimensions.height) throw new Error(`The public-media host returned ${data.media.width || 'unknown'} × ${data.media.height || 'unknown'} for ${destination}, not the approved ${dimensions.width} × ${dimensions.height} variant.`);
+    const hosted = { ...data.media, resourceType: 'image', width: dimensions.width, height: dimensions.height, mimeType: data.media.mimeType || stored.blob.type };
+    hostedByAsset.set(variant.assetRef, hosted); result[destination] = hosted;
+  }
+  return result;
+}
+
 async function carouselFilesForLinkedinPdf() {
   if (state.carouselFiles.length) return state.carouselFiles;
   return Promise.all(state.carouselSlides.map(async (slide, index) => new File([await previewPngBlob(slide)], `carousel-slide-${index + 1}.png`, { type: 'image/png' })));
@@ -335,6 +460,7 @@ function reset() {
   state.carouselFiles = [];
   invalidateLinkedinDocument(); state.linkedinDocumentTitle = '';
   state.existingMedia = null;
+  clearPreparedVariants();
   state.channels.clear();
   state.platformCaptions = {}; state.platformAltText = {}; state.slideAltText = []; state.contentContext = {};
   caption.value = '';
@@ -384,7 +510,7 @@ mediaInput.onchange = async (event) => {
   if (selection.kind === 'carousel') {
     state.media = null; state.uploaded = null; state.generatedRef = null; clearGeneratedMedia(); invalidateLinkedinDocument();
     state.carouselSlides = []; state.carouselFiles = files; state.carouselIndex = 0; state.existingMedia = null;
-    state.contentContext = {}; state.slideAltText = files.map(() => ''); state.platformAltText = {}; altText.value = '';
+    state.contentContext = {}; state.slideAltText = files.map(() => ''); state.platformAltText = {}; altText.value = ''; clearPreparedVariants();
     setMediaState('manual-carousel'); renderPublishingCarousel(); renderCopyWorkspaces(); renderLinkedinDocumentControl();
     try { state.mediaRef = await savePublishingMedia(files); savePublishingDraft(); }
     catch (error) { out.textContent = 'Carousel loaded, but reload recovery failed: ' + error.message; }
@@ -400,6 +526,7 @@ mediaInput.onchange = async (event) => {
   state.carouselFiles = [];
   state.existingMedia = null;
   state.contentContext = {}; state.slideAltText = []; state.platformAltText = {}; altText.value = '';
+  clearPreparedVariants();
   setMediaState('manual'); renderLinkedinDocumentControl();
   const url = URL.createObjectURL(file);
   const holder = q('publishing-media'); holder.replaceChildren();
@@ -453,8 +580,9 @@ button.onclick = async () => {
   button.disabled = true;
   button.textContent = schedule ? 'Scheduling...' : 'Publishing...';
   try {
+    const approvedMediaByDestination = await uploadApprovedVariants(selected);
     const media = await uploadOnce();
-    const mediaByDestination = await prepareLinkedinDocument(selected);
+    const mediaByDestination = { ...approvedMediaByDestination, ...await prepareLinkedinDocument(selected) };
     updateProcessing(publishOperation, { title: schedule ? 'Scheduling your post…' : 'Publishing your post…', message: (state.carouselFiles.length || state.carouselSlides.length) ? 'Uploading and publishing your carousel in the correct slide order.' : schedule ? 'Preparing your content for scheduled publishing.' : 'Sending your content to the selected channels.' });
     const response = await fetch('/api/publishing/posts', {
       method: 'POST',
@@ -500,6 +628,7 @@ document.addEventListener('publishing:generated', async (event) => {
   console.info('[CAROUSEL PUBLISH] 7. Publishing received handoff');
   state.media = null;
   state.uploaded = null;
+  clearPreparedVariants();
   state.generatedRef = result.resultRef || null;
   invalidateLinkedinDocument();
   state.contentContext = { ...state.contentContext, source: result.source || 'unknown', contentType: result.contentType || result.contentFormat || 'single-image', itemId: result.itemId || result.id || null, resultRef: result.resultRef || '', reel: result.reelContext || null };
@@ -693,6 +822,10 @@ async function restorePublishingMedia() {
       state.media = null; state.carouselSlides = []; state.carouselFiles = asset.file; state.carouselIndex = 0;
       if (state.slideAltText.length !== state.carouselFiles.length) state.slideAltText = state.carouselFiles.map(() => '');
       renderPublishingCarousel(); setMediaState('manual-carousel');
+    } else if (state.mediaSource === 'prepared-variant' && state.mediaRef) {
+      const asset = await loadMediaVariant(state.mediaRef); if (!current()) return;
+      if (!asset?.blob) throw new Error('The approved platform variant is unavailable. Reopen Resize and prepare it again.');
+      state.media = asset.blob; const image = document.createElement('img'); image.src = URL.createObjectURL(asset.blob); image.alt = 'Approved platform variant'; q('publishing-media').replaceChildren(image); setMediaState('prepared-variant');
     } else if (state.mediaSource === 'manual' && state.mediaRef) {
       const asset = await loadCalendarAsset(state.mediaRef);
       if (!asset?.file) throw new Error('Saved upload is unavailable. Please attach it again.');

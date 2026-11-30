@@ -15,8 +15,9 @@ export const carouselStyles = [
 ];
 export const carouselTemplates = carouselStyles;
 export const carouselRoles = [
-  'cover', 'context', 'insight', 'list',
-  'stat', 'visual', 'conclusion', 'cta'
+  'cover', 'context', 'problem', 'insight', 'educational', 'list', 'checklist',
+  'comparison', 'before-after', 'example', 'statistic', 'stat', 'quote', 'solution',
+  'visual', 'summary', 'conclusion', 'cta'
 ];
 const uid = () => `slide-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const slide = (type, order) => ({ id: uid(), type, headline: '', body: '', cta: '', order, settings: {} });
