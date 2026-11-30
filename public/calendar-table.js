@@ -12,7 +12,7 @@ import { downloadPng, previewPngBlob } from '/src/export.js';
 import { showProcessing, hideProcessing } from '/src/processing.js';
 import { loadContentLibrary, createFolder, renameFolder, deleteFolder, assignFolder, setArchived, groupContentRows } from '/src/content-library.js';
 import { visualStyles, subjectTypes, compositions } from '/src/ai-plan.mjs';
-import { createBatch, saveBatch, loadBatches, batchSummary, prepareBatch, publishReadyBatch, calendarSchedule } from '/src/batch-production.mjs';
+import { createBatch, saveBatch, loadBatches, batchSummary, prepareBatch, publishReadyBatch, calendarSchedule } from '/src/batch-production.mjs?v=calendar-recovery-1';
 import { platformFitRecommendations, imageDimensions, initialResizeTransform, renderResizedImage } from '/src/media-resize.mjs';
 import { formatPresets } from '/src/design-format.js';
 
@@ -87,6 +87,8 @@ const batchSummaryNode = document.getElementById('calendar-batch-summary');
 const batchItemsNode = document.getElementById('calendar-batch-items');
 const batchSetup = document.getElementById('calendar-batch-setup');
 const batchSetupSummary = document.getElementById('calendar-batch-setup-summary');
+const batchScheduleSetup = document.getElementById('calendar-batch-schedule-setup');
+const batchSchedulePreview = document.getElementById('calendar-batch-schedule-preview');
 
 const review = document.getElementById('calendar-review');
 const reviewEmpty = document.getElementById('calendar-review-empty');
@@ -112,6 +114,8 @@ let reviewId = null;
 let reviewObjectUrl = null;
 let carouselSlideIndex = 0;
 let activeBatch = null;
+let calendarPage = 1;
+let calendarPageSize = 25;
 
 const sessionResults = new Map();
 
@@ -437,7 +441,7 @@ async function deliverCalendarBatch(batch, schedule = false) {
     const data = await response.json(); const outcome = data.results?.[0];
     if (!response.ok || !outcome?.success) throw new Error(outcome?.error || data.error?.message || 'Publishing failed.');
     return { scheduled: schedule, resultId: outcome.id || outcome.postId || '' };
-  }, { onProgress: value => { activeBatch = saveBatch(value); renderBatchReview(activeBatch); } });
+  } }, { onProgress: value => { activeBatch = saveBatch(value); renderBatchReview(activeBatch); } });
   activeBatch = saveBatch(next); renderBatchReview(activeBatch); return activeBatch;
 }
 
@@ -495,14 +499,17 @@ function render() {
   const activeFolderId = libraryFolder.value;
   libraryFolder.replaceChildren(new Option('All folders', '')); library.folders.forEach(folder => libraryFolder.add(new Option(folder.name, folder.id))); libraryFolder.value = [...libraryFolder.options].some(option => option.value === activeFolderId) ? activeFolderId : '';
   const visible = visibleCalendarRows(currentRows, library);
+  const pageCount = Math.max(1, Math.ceil(visible.length / calendarPageSize));
+  calendarPage = Math.min(calendarPage, pageCount);
+  const pageRows = visible.slice((calendarPage - 1) * calendarPageSize, calendarPage * calendarPageSize);
   if (!librarySearch.value && !libraryStatus.value && !libraryFormat.value && !libraryFolder.value && !libraryDate.value) {
     const groups = groupContentRows(currentRows, localDateKey());
     contentGroup.textContent = groups.today.length ? `Today — Needs Attention · ${groups.today.length} item${groups.today.length === 1 ? '' : 's'}` : 'No posts need attention today.';
   } else { const activeFolder = library.folders.find(folder => folder.id === libraryFolder.value); contentGroup.textContent = activeFolder ? `${activeFolder.name} · ${visible.length} post${visible.length === 1 ? '' : 's'}.` : `${visible.length} matching content item${visible.length === 1 ? '' : 's'}.`; }
   const filtersActive = Boolean(librarySearch.value || libraryStatus.value || libraryFormat.value || libraryFolder.value || libraryDate.value);
-  renderBulkActions(visible);
+  renderBulkActions(pageRows);
   try {
-    table.replaceChildren(...visible.map(rowElement));
+    table.replaceChildren(...pageRows.map(rowElement));
   } catch (error) {
     const message = 'Saved Calendar posts could not be rendered. Reload the page; your imported data has not been removed.';
     const cell = document.createElement('td');
@@ -539,7 +546,11 @@ function render() {
   renderDetails(
     currentRows.find(row => row.id === detailId)
   );
-  return reportCalendarRender({ stored: currentRows.length, visible: visible.length, mounted: visible.length, filtered: filtersActive, error: '' });
+  const pageInfo = document.getElementById('calendar-page-info');
+  if (pageInfo) pageInfo.textContent = visible.length ? `Showing ${(calendarPage - 1) * calendarPageSize + 1}–${Math.min(calendarPage * calendarPageSize, visible.length)} of ${visible.length} posts` : 'Showing 0 posts';
+  document.getElementById('calendar-page-previous')?.toggleAttribute('disabled', calendarPage <= 1);
+  document.getElementById('calendar-page-next')?.toggleAttribute('disabled', calendarPage >= pageCount);
+  return reportCalendarRender({ stored: currentRows.length, visible: visible.length, mounted: pageRows.length, filtered: filtersActive, error: '' });
 }
 
 function closeActionMenus(except) {
@@ -928,14 +939,41 @@ function openBulkEditor() {
 }
 
 document.getElementById('edit-selected-calendar').addEventListener('click', openBulkEditor);
-document.getElementById('prepare-batch-publishing').addEventListener('click', async () => {
+document.getElementById('calendar-page-size')?.addEventListener('change', event => { calendarPageSize = Number(event.target.value) || 25; calendarPage = 1; render(); });
+document.getElementById('calendar-page-previous')?.addEventListener('click', () => { calendarPage = Math.max(1, calendarPage - 1); render(); });
+document.getElementById('calendar-page-next')?.addEventListener('click', () => { calendarPage += 1; render(); });
+document.getElementById('prepare-batch-publishing').addEventListener('click', () => {
   const selected = getSelectedRowsInOrderForCalendar();
-  if (selected.length < 2) { calendarStatus.textContent = 'Select at least two visible Calendar posts to prepare a batch.'; return; }
-  const batch = saveBatch(createBatch(rows(), selectedIds, { platforms: ['instagram', 'facebook', 'linkedin', 'x'], platformMode: 'batch' }));
-  renderBatchReview(batch); calendarStatus.textContent = `Preparing ${batch.items.length} posts with controlled concurrency…`;
-  try { const prepared = await prepareCalendarBatch(batch); const info = batchSummary(prepared); calendarStatus.textContent = `Batch complete: ${info.ready} ready, ${info.needsAttention} need attention.`; }
+  if (!selected.length) { calendarStatus.textContent = 'Select one or more Calendar posts before sending them to Publish.'; return; }
+  document.dispatchEvent(new CustomEvent('publishing:open-batch', {
+    detail: { ids: selected.map(row => row.id), folderId: libraryFolder.value || '', source: 'calendar' }
+  }));
+  document.dispatchEvent(new Event('navigate:publishing'));
+});
+document.getElementById('cancel-calendar-batch').addEventListener('click', () => batchSetup.close());
+document.getElementById('start-calendar-batch').addEventListener('click', async () => {
+  const selected = getSelectedRowsInOrderForCalendar(); const platforms = [...document.querySelectorAll('input[name="batch-platform"]:checked')].map(input => input.value);
+  const platformMode = document.querySelector('input[name="batch-platform-mode"]:checked')?.value || 'existing';
+  if (!platforms.length) { batchSetupSummary.textContent = 'Choose at least one platform.'; return; }
+  batchSetup.close(); activeBatch = saveBatch(createBatch(rows(), selectedIds, { platforms, platformMode })); renderBatchReview(activeBatch); calendarStatus.textContent = `Preparing ${activeBatch.items.length} posts with controlled concurrency…`;
+  try { const prepared = await prepareCalendarBatch(activeBatch); const info = batchSummary(prepared); calendarStatus.textContent = `Batch complete: ${info.ready} ready, ${info.needsAttention} need attention.`; }
   catch (error) { calendarStatus.textContent = error.message || 'Batch preparation could not start.'; }
 });
+document.getElementById('calendar-batch-retry').addEventListener('click', async () => { if (!activeBatch) return; calendarStatus.textContent = 'Retrying only missing or failed batch work…'; try { await prepareCalendarBatch(activeBatch); calendarStatus.textContent = 'Batch retry complete.'; } catch (error) { calendarStatus.textContent = error.message || 'Batch retry failed.'; } });
+document.getElementById('calendar-batch-regenerate').addEventListener('click', async () => { if (!activeBatch || !confirm('Regenerate every caption and platform variant in this batch?')) return; calendarStatus.textContent = 'Regenerating batch work…'; try { await prepareCalendarBatch(activeBatch, { regenerate: true }); calendarStatus.textContent = 'Batch regenerated.'; } catch (error) { calendarStatus.textContent = error.message || 'Batch regeneration failed.'; } });
+document.getElementById('calendar-batch-publish').addEventListener('click', async () => { if (!activeBatch || !confirm('Publish every ready post/platform in this batch now?')) return; calendarStatus.textContent = 'Publishing ready posts; successful platforms will not be repeated on retry…'; try { await deliverCalendarBatch(activeBatch); calendarStatus.textContent = 'Batch publishing complete. Check Batch Review for individual results.'; } catch (error) { calendarStatus.textContent = error.message || 'Batch publishing could not start.'; } });
+function plannedBatchSchedule() {
+  if (!activeBatch) return []; const mode = document.querySelector('input[name="batch-schedule-mode"]:checked')?.value || 'calendar';
+  if (mode === 'calendar') return calendarSchedule(activeBatch, rows());
+  const start = document.getElementById('batch-schedule-start').value; const interval = Number(document.getElementById('batch-schedule-interval').value);
+  if (!start || !Number.isFinite(interval)) return []; const first = new Date(start); if (Number.isNaN(first.getTime())) return [];
+  return activeBatch.items.map((item, index) => ({ postId: item.postId, schedule: new Date(first.getTime() + index * interval * 60000).toISOString() }));
+}
+function renderBatchSchedulePreview() { const schedule = plannedBatchSchedule(); batchSchedulePreview.textContent = schedule.length ? schedule.map(value => `${new Date(value.schedule).toLocaleString()} — ${activeBatch.items.find(item => item.postId === value.postId)?.headline || value.postId}`).join('\n') : 'Choose a valid start date and time to preview this batch schedule.'; }
+document.getElementById('calendar-batch-schedule').addEventListener('click', () => { if (!activeBatch) return; renderBatchSchedulePreview(); batchScheduleSetup.showModal(); });
+document.querySelectorAll('input[name="batch-schedule-mode"], #batch-schedule-start, #batch-schedule-interval').forEach(control => control.addEventListener('change', renderBatchSchedulePreview));
+document.getElementById('cancel-calendar-batch-schedule').addEventListener('click', () => batchScheduleSetup.close());
+document.getElementById('confirm-calendar-batch-schedule').addEventListener('click', async () => { const schedule = plannedBatchSchedule(); if (!schedule.length || schedule.some(value => !value.schedule || Date.parse(value.schedule) <= Date.now())) { batchSchedulePreview.textContent = 'Every post needs a future schedule before it can be submitted.'; return; } if (!confirm(`Schedule ${schedule.length} post${schedule.length === 1 ? '' : 's'} at the previewed times?`)) return; activeBatch = { ...activeBatch, items: activeBatch.items.map(item => ({ ...item, schedule: schedule.find(value => value.postId === item.postId)?.schedule || item.schedule })) }; activeBatch = saveBatch(activeBatch); batchScheduleSetup.close(); calendarStatus.textContent = 'Scheduling ready posts…'; try { await deliverCalendarBatch(activeBatch, true); calendarStatus.textContent = 'Batch scheduling complete. Check Batch Review for individual results.'; } catch (error) { calendarStatus.textContent = error.message || 'Batch scheduling could not start.'; } });
 document.getElementById('calendar-batch-close').addEventListener('click', () => { batchReview.hidden = true; });
 document.getElementById('cancel-calendar-bulk-edit').addEventListener('click', () => bulkEditor.close());
 document.getElementById('deselect-calendar').addEventListener('click', () => { selectedIds = new Set(); render(); });
@@ -955,8 +993,10 @@ document
   .addEventListener('click', () => {
     const visible = visibleCalendarRows(rows());
     const visibleIds = new Set(visible.map(row => row.id));
-    const allVisibleSelected = visible.length > 0 && visible.every(row => selectedIds.has(row.id));
-    selectedIds = allVisibleSelected ? new Set([...selectedIds].filter(id => !visibleIds.has(id))) : new Set([...selectedIds, ...visibleIds]);
+    const pageRows = visible.slice((calendarPage - 1) * calendarPageSize, calendarPage * calendarPageSize);
+    const pageIds = new Set(pageRows.map(row => row.id));
+    const allVisibleSelected = pageRows.length > 0 && pageRows.every(row => selectedIds.has(row.id));
+    selectedIds = allVisibleSelected ? new Set([...selectedIds].filter(id => !pageIds.has(id))) : new Set([...selectedIds, ...pageIds]);
     render();
   });
 
@@ -1766,6 +1806,7 @@ generateSelected.addEventListener(
       'Selected'
     )
 );
+document.getElementById('calendar-bulk-generate')?.addEventListener('click', () => runCalendarQueue(new Set(selectedIds), 'Selected'));
 
 generateToday.addEventListener(
   'click',
@@ -1806,5 +1847,7 @@ generateToday.addEventListener(
   }
 );
 
+// Saved batches remain in their existing persistence store, but their review
+// workspace now belongs to Publish. Calendar must not reopen that UI on load.
 render();
 renderReviewNavigation();

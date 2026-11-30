@@ -778,7 +778,9 @@ async function loadManagement() {
 }
 function showPublishingTab(tab) {
   document.querySelectorAll('[data-publishing-tab]').forEach(button => { const active = button.dataset.publishingTab === tab; button.classList.toggle('active', active); button.setAttribute('aria-selected', String(active)); });
+  const batch = q('publishing-batch');
   composer.hidden = tab !== 'composer'; management.hidden = tab === 'composer';
+  if (batch) batch.hidden = tab !== 'batch';
       if (tab !== 'composer') { managementStatusName = tab === 'scheduled' ? 'scheduled' : 'sent'; q('publishing-management-title').textContent = tab === 'scheduled' ? 'Scheduled' : 'Published'; loadManagement(); }
 }
 document.querySelectorAll('[data-publishing-tab]').forEach(button => { button.onclick = () => showPublishingTab(button.dataset.publishingTab); });
