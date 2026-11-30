@@ -2,3 +2,5 @@ node_modules/
 .env
 
 .media-tmp/
+.env.* 
+!.env.example 
