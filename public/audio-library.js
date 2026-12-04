@@ -1,6 +1,6 @@
-import { listAudioLibraryAssets, writeAudioLibraryAsset, loadReelUploadAsset } from '/src/calendar-assets.js';
-import { createAudioLibrary, audioLibraryCategories } from '/src/reel-music-library.mjs';
-export const audioLibrary = createAudioLibrary({ list: listAudioLibraryAssets, write: writeAudioLibraryAsset, load: loadReelUploadAsset });
+import { audioLibraryCategories } from '/src/reel-music-library.mjs';
+import { audioLibrary } from '/src/audio-library-service.mjs';
+export { audioLibrary };
 const q = id => document.getElementById(id);
 let previewUrl = '', revision = 0;
 const status = message => { q('audio-library-status').textContent = message; };
@@ -28,7 +28,7 @@ async function refresh() {
 }
 q('audio-library-upload').onchange=()=>act(async()=>{
   const input=q('audio-library-upload'),file=input.files[0];if(!file)return;input.disabled=true;status('Validating and saving audio…');
-  try{await audioLibrary.upload(file,q('audio-library-category').value);await refresh();status('Audio saved. Choose Use in Reel to add it.');navigator.storage?.persist?.().catch(()=>{});}finally{input.disabled=false;input.value='';}
+  try{await audioLibrary.upload(file,q('audio-library-category').value);await refresh();document.dispatchEvent(new CustomEvent('audio-library:updated'));status('Audio saved. Choose Use in Reel to add it.');navigator.storage?.persist?.().catch(()=>{});}finally{input.disabled=false;input.value='';}
 });
 q('audio-library-search').oninput=()=>act(refresh);q('audio-library-filter').onchange=()=>act(refresh);
 document.addEventListener('workspace:changed',event=>{if(event.detail.workspace==='audio'){window.scrollTo({top:0,behavior:'instant'});act(refresh);}else stopPreview();});

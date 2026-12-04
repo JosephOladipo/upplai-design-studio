@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {
+      "case": 1,
+      "views": 7200
+    },
+    {
+      "case": 2,
+      "views": 40000
+    },
+    {
+      "case": 3,
+      "views": 105500
+    }
+  ],
+  "zeroViewsCheck": true,
+  "missingInputChecks": true,
+  "errorsNdjson": "{\"kind\":\"notice\",\"message\":\"Cell search matched 0 entries.\"}"
+}

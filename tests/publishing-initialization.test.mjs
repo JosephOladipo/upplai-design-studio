@@ -12,5 +12,9 @@ test('publishing module has a parse-safe single initialization path and binds pu
   assert.match(source, /function makeButton\s*\(/);
   assert.match(source, /button\.onclick\s*=/);
   assert.match(source, /\[data-publishing-tab\].*showPublishingTab/s);
-  assert.equal((html.match(/src="\/publishing\.js\?v=pub-click-02"/g) || []).length, 1);
+  assert.equal(
+  (html.match(/src="\/publishing\.js(?:\?[^"]*)?"/g) || []).length,
+  1,
+  'Publishing must have exactly one script entry'
+);
 });

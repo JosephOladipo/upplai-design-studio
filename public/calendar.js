@@ -93,15 +93,36 @@ const manualStyle = document.getElementById('manual-style');
 const manualAi = document.getElementById('manual-ai-fields');
 const fieldLabel = id => document.getElementById(id)?.closest('label');
 const formatSpecificFields = ['manual-raw-copy','manual-creative-direction','manual-text-mode','manual-slide-count','manual-page-count','manual-reel-duration','manual-audio-mode','manual-reference-usage'];
+const aiOnlyFields = ['manual-visual-style','manual-subject','manual-composition','manual-logo-visibility','manual-logo-placement','manual-render-mode','manual-design-prompt','manual-direction','manual-quality'];
+const setManualControlAvailability = (id, available) => {
+  const control = document.getElementById(id);
+  const label = fieldLabel(id);
+  if (label) label.hidden = !available;
+  if (control) control.disabled = !available;
+};
+const normalizeManualNumber = (id, min, max, fallback) => {
+  const control = document.getElementById(id);
+  if (!control || control.disabled) return;
+  const value = Number(control.value);
+  if (!Number.isFinite(value) || value < min || value > max) control.value = String(fallback);
+};
 function updateManualFormatFields() {
   const format = document.getElementById('manual-content-format').value;
   const show = new Set({
     'single-image': ['manual-creative-direction'], carousel: ['manual-raw-copy','manual-slide-count','manual-creative-direction'], 'multi-page': ['manual-raw-copy','manual-page-count','manual-creative-direction'], ai_designer: ['manual-raw-copy','manual-creative-direction','manual-text-mode','manual-reference-usage'], reel: ['manual-raw-copy','manual-reel-duration','manual-audio-mode','manual-creative-direction'], auto: ['manual-raw-copy','manual-creative-direction']
   }[format] || ['manual-creative-direction']);
-  formatSpecificFields.forEach(id => { const label = fieldLabel(id); if (label) label.hidden = !show.has(id); });
-  const basic = ['manual-headline','manual-copy','manual-cta','manual-style'].map(fieldLabel);
-  basic.forEach(label => { if (label) label.hidden = !['single-image'].includes(format); });
-  manualAi.hidden = format !== 'single-image' || manualStyle.value !== 'openai-style';
+  formatSpecificFields.forEach(id => setManualControlAvailability(id, show.has(id)));
+  // Headline is a required canonical field for every Calendar row. Hiding it
+  // made native constraint validation block submit before our save handler ran.
+  setManualControlAvailability('manual-headline', true);
+  ['manual-copy','manual-cta','manual-style'].forEach(id => setManualControlAvailability(id, format === 'single-image'));
+  const aiVisible = format === 'single-image' && manualStyle.value === 'openai-style';
+  manualAi.hidden = !aiVisible;
+  aiOnlyFields.forEach(id => setManualControlAvailability(id, aiVisible));
+  if (aiVisible) document.getElementById('manual-logo-placement').disabled = document.getElementById('manual-logo-visibility').value === 'hidden';
+  normalizeManualNumber('manual-slide-count', 2, 10, 5);
+  normalizeManualNumber('manual-page-count', 2, 10, 2);
+  normalizeManualNumber('manual-reel-duration', 5, 120, 15);
 }
 let editingId = null;
 let editReturnScrollY = null;
@@ -119,6 +140,7 @@ function openManualForm(row) {
   document.getElementById('manual-headline').value = row?.headline ?? '';
   document.getElementById('manual-copy').value = row?.supportingCopy ?? '';
   document.getElementById('manual-cta').value = row?.cta ?? '';
+  document.getElementById('manual-platform').value = row?.platform ?? '';
   document.getElementById('manual-content-format').value = row?.contentFormat ?? 'single-image';
   manualStyle.value = row?.style ?? 'premium-editorial';
   document.getElementById('manual-visual-style').value = row?.ai?.visualStyle ?? 'auto';
@@ -130,7 +152,6 @@ function openManualForm(row) {
   document.getElementById('manual-quality').value = row?.ai?.quality ?? 'draft';
   document.getElementById('manual-logo-visibility').value = row?.logoVisibility ?? 'default';
   document.getElementById('manual-logo-placement').value = row?.logoPlacement ?? 'auto';
-  document.getElementById('manual-logo-placement').disabled = document.getElementById('manual-logo-visibility').value === 'hidden';
   document.getElementById('manual-raw-copy').value = row?.rawCopy ?? ''; document.getElementById('manual-creative-direction').value = row?.creativeDirection ?? ''; document.getElementById('manual-text-mode').value = row?.textMode ?? 'auto'; document.getElementById('manual-slide-count').value = row?.slideCount || ''; document.getElementById('manual-page-count').value = row?.pageCount || ''; document.getElementById('manual-reel-duration').value = row?.reelDuration || ''; document.getElementById('manual-audio-mode').value = row?.audioMode ?? ''; document.getElementById('manual-reference-usage').value = row?.referenceUsage ?? 'none';
   manualErrors.textContent = '';
   manualAi.hidden = manualStyle.value !== 'openai-style';
@@ -147,7 +168,7 @@ function openManualForm(row) {
 addButton.addEventListener('click', () => openManualForm());
 document.addEventListener('calendar:edit', event => {
   const row = (loadCalendar()?.rows || []).find(item => item.id === event.detail?.id);
-  if (row && row.contentFormat !== 'carousel') openManualForm(row);
+  if (row) openManualForm(row);
 });
 document.addEventListener('calendar:delete', event => {
   const id = event.detail?.id;
@@ -168,14 +189,14 @@ document.addEventListener('calendar:bulk-delete', event => {
   document.dispatchEvent(new CustomEvent('calendar:changed', { detail: { removedIds: removed.map(row => row.id), resultRefs: removed.map(row => row.resultRef).filter(Boolean) } }));
 });
 manualStyle.addEventListener('change', updateManualFormatFields);
-document.getElementById('manual-logo-visibility').addEventListener('change', event => { document.getElementById('manual-logo-placement').disabled = event.target.value === 'hidden'; });
+document.getElementById('manual-logo-visibility').addEventListener('change', updateManualFormatFields);
 document.getElementById('manual-content-format').addEventListener('change', event => { manualForm.dataset.contentFormat = event.target.value; updateManualFormatFields(); });
 function returnToCalendarPosition() { if (editReturnScrollY !== null) { window.scrollTo({ top: editReturnScrollY, behavior: 'smooth' }); editReturnScrollY = null; } }
 document.getElementById('cancel-calendar-post').addEventListener('click', () => { editingId = null; manualForm.hidden = true; manualForm.reset(); returnToCalendarPosition(); });
 manualForm.addEventListener('submit', event => {
   event.preventDefault();
   const existing = loadCalendar()?.rows || [];
-  const input = { date: document.getElementById('manual-date').value, headline: document.getElementById('manual-headline').value, supportingCopy: document.getElementById('manual-copy').value, cta: document.getElementById('manual-cta').value, contentFormat: document.getElementById('manual-content-format').value, carousel: existing.find(item => item.id === editingId)?.carousel, style: manualStyle.value, visualStyle: document.getElementById('manual-visual-style').value, subjectType: document.getElementById('manual-subject').value, composition: document.getElementById('manual-composition').value, direction: document.getElementById('manual-direction').value, quality: document.getElementById('manual-quality').value, logoVisibility: document.getElementById('manual-logo-visibility').value, logoPlacement: document.getElementById('manual-logo-placement').value, renderMode: document.getElementById('manual-render-mode').value, designPrompt: document.getElementById('manual-design-prompt').value, rawCopy: document.getElementById('manual-raw-copy').value, creativeDirection: document.getElementById('manual-creative-direction').value, textMode: document.getElementById('manual-text-mode').value, slideCount: document.getElementById('manual-slide-count').value, pageCount: document.getElementById('manual-page-count').value, reelDuration: document.getElementById('manual-reel-duration').value, audioMode: document.getElementById('manual-audio-mode').value, referenceUsage: document.getElementById('manual-reference-usage').value };
+  const input = { date: document.getElementById('manual-date').value, headline: document.getElementById('manual-headline').value, supportingCopy: document.getElementById('manual-copy').value, cta: document.getElementById('manual-cta').value, platform: document.getElementById('manual-platform').value, contentFormat: document.getElementById('manual-content-format').value, carousel: existing.find(item => item.id === editingId)?.carousel, style: manualStyle.value, visualStyle: document.getElementById('manual-visual-style').value, subjectType: document.getElementById('manual-subject').value, composition: document.getElementById('manual-composition').value, direction: document.getElementById('manual-direction').value, quality: document.getElementById('manual-quality').value, logoVisibility: document.getElementById('manual-logo-visibility').value, logoPlacement: document.getElementById('manual-logo-placement').value, renderMode: document.getElementById('manual-render-mode').value, designPrompt: document.getElementById('manual-design-prompt').value, rawCopy: document.getElementById('manual-raw-copy').value, creativeDirection: document.getElementById('manual-creative-direction').value, textMode: document.getElementById('manual-text-mode').value, slideCount: document.getElementById('manual-slide-count').value, pageCount: document.getElementById('manual-page-count').value, reelDuration: document.getElementById('manual-reel-duration').value, audioMode: document.getElementById('manual-audio-mode').value, referenceUsage: document.getElementById('manual-reference-usage').value };
   const index = existing.findIndex(row => row.id === editingId);
   const result = index < 0 ? createManualRow(input, existing) : updateManualRow(existing[index], input);
   if (!result.row) { manualErrors.textContent = result.errors.join(' '); return; }

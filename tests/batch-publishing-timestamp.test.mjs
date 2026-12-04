@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
+const source=fs.readFileSync('public/batch-publishing.js','utf8');const declaration=source.match(/export const formatBatchTimestamp = [\s\S]*?\};/)?.[0];
+test('saved batch timestamps tolerate missing and malformed legacy values',()=>{assert.ok(declaration);const format=new Function(`${declaration.replace('export ','')} return formatBatchTimestamp;`)();assert.equal(format(undefined),'Date unavailable');assert.equal(format('bad'),'Date unavailable');assert.notEqual(format('2026-12-02T10:00:00.000Z'),'Date unavailable');});

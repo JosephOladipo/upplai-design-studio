@@ -48,6 +48,15 @@ test('creates a normalized manual row after the current highest order', () => {
   assert.equal(loadCalendar(storage).rows[1].id, result.row.id);
 });
 
+test('legacy Calendar data with no folder, logo, or batch fields survives a 300-row reload', () => {
+  const legacy = Array.from({ length: 300 }, (_, order) => ({ id: `legacy-${order}`, order, date: '2026-12-01', headline: `Legacy post ${order}`, status: 'ready', style: 'premium-editorial', contentFormat: 'single-image', ai: {} }));
+  const storage = memory(); saveCalendar(legacy, storage);
+  const reloaded = loadCalendar(storage);
+  assert.equal(reloaded.rows.length, 300);
+  assert.equal(reloaded.rows[0].folderId, undefined);
+  assert.equal(reloaded.rows[299].logoVisibility, undefined);
+});
+
 test('rejects manual rows without a valid date or headline', () => {
   const result = createManualRow({ date: 'not-a-date', headline: '', style: 'premium-editorial' });
   assert.equal(result.row, undefined);
@@ -63,6 +72,20 @@ test('editing preserves the row id and order while recalculating its fingerprint
   assert.equal(result.row.order, original.order);
   assert.notEqual(result.row.inputFingerprint, original.inputFingerprint);
   assert.equal(result.row.status, 'ready');
+});
+
+test('editing preserves optional platform, multiline prompts, generated assets, and unrelated rows', () => {
+  const prompt = `Keep this detailed direction intact.\n\n${'A deliberate multiline visual instruction. '.repeat(300)}`;
+  const original = createManualRow({ date: '2026-09-23', headline: 'Original', platform: 'linkedin', style: 'premium-editorial', designPrompt: prompt, logoVisibility: 'visible', logoPlacement: 'bottom-right' }).row;
+  const generated = { ...original, status: 'generated', resultRef: 'calendar-result:stable', generatedAt: '2026-09-01T00:00:00.000Z' };
+  const updated = updateManualRow(generated, { date: '2026-09-24', headline: 'Updated', platform: '', style: 'premium-editorial', designPrompt: prompt, logoVisibility: 'hidden', logoPlacement: 'auto' }).row;
+  assert.equal(updated.id, generated.id);
+  assert.equal(updated.platform, '');
+  assert.equal(updated.ai.designPrompt, prompt);
+  assert.equal(updated.resultRef, 'calendar-result:stable');
+  assert.equal(updated.status, 'stale');
+  const untouched = createManualRow({ date: '2026-09-25', headline: 'Untouched', style: 'premium-editorial' }).row;
+  assert.deepEqual([updated, untouched].map(row => row.id), [generated.id, untouched.id]);
 });
 
 test('date-only edits leave a generated row generated and preserve its generation fingerprint', () => {

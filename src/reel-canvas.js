@@ -68,7 +68,14 @@ export function createCanvasPainter(canvas) {
     const ctx = layer.getContext('2d'); ctx.clearRect(0, 0, w, h); ctx.fillStyle = scene.background || '#101d30'; ctx.fillRect(0, 0, w, h);
     if (media) {
       const width = media.videoWidth || media.naturalWidth, height = media.videoHeight || media.naturalHeight;
-      if (width && height) { const box = fitMotion(width, height, seconds / duration, scene.motion, w, h); ctx.drawImage(media, box.x, box.y, box.width, box.height); }
+      if (width && height) {
+        // A fitted source must not acquire a hard navy letterbox in a vertical
+        // Reel. Extend the approved source itself behind it, then retain the
+        // full foreground image without distortion.
+        const cover = Math.max(w / width, h / height) * 1.12, bgWidth = width * cover, bgHeight = height * cover;
+        ctx.save(); ctx.filter = 'blur(28px)'; ctx.drawImage(media, (w - bgWidth) / 2, (h - bgHeight) / 2, bgWidth, bgHeight); ctx.restore();
+        const box = fitMotion(width, height, seconds / duration, scene.motion, w, h); ctx.drawImage(media, box.x, box.y, box.width, box.height);
+      }
     }
     drawText(ctx, scene, seconds, w, h);
   }

@@ -3,12 +3,17 @@ import { loadCalendarAsset, savePublishingMedia, saveMediaVariant, loadMediaVari
 import { mountResizeEditor } from '/src/resize-editor.mjs';
 import { platformFitRecommendations, imageDimensions, initialResizeTransform, renderResizedImage, assertImageDimensions } from '/src/media-resize.mjs';
 import { formatPresets } from '/src/design-format.js';
+import { formatForPlatform, variantIdentity } from '/src/platform-adaptation.mjs';
+import { mountSmartAdaptationWorkspace } from '/src/smart-adaptation-workspace.mjs';
 import { previewPngBlob } from '/src/export.js';
 import { brand } from '/src/brand.js';
 import { showProcessing, updateProcessing, hideProcessing } from '/src/processing.js';
 import { loadSavedCaptionPrompts, saveCaptionPrompt, renameCaptionPrompt, duplicateCaptionPrompt, deleteCaptionPrompt } from '/src/saved-caption-prompts.js';
 import { classifyManualMedia } from '/src/publishing-media-selection.js';
 import { carouselPdfFile, documentTitle as linkedinDocumentTitle } from '/src/linkedin-carousel-document.mjs';
+import { loadPublishingPreferences, resolvePublishingConnection } from '/src/publishing-preferences.js';
+import { normalizeDestination, connectionFilterMatches } from '/src/destination-registry.mjs';
+import { captionSourceIdentity, captionFingerprint, saveCaption, resolveCaption, backupCaptionRepository, recoverCaptions, recoveredCaptions, approveRecoveredCaption } from '/src/caption-repository.js';
 
 const state = {
   media: null,
@@ -25,6 +30,7 @@ const state = {
   mediaSource: 'none',
   existingMedia: null,
   channels: new Set(),
+  deliveredDestinations: new Set(),
   channelLabels: new Map(),
   channelData: new Map(),
   captionMode: 'generic',
@@ -35,6 +41,8 @@ const state = {
   linkedinDocument: null,
   linkedinDocumentTitle: '',
   contentContext: {},
+  captionIdentity: '',
+  captionVersion: '',
   busy: false
 };
 let managementStatusName = 'composer';
@@ -43,6 +51,51 @@ let mediaLifecycleVersion = 0;
 const q = (id) => document.getElementById(id);
 const caption = q('publishing-caption');
 const out = q('publishing-result');
+function captionContext(detail = {}) {
+  return {
+    headline: detail.headline || '',
+    supportingCopy: detail.supportingCopy || '',
+    cta: detail.cta || '',
+    style: detail.style || '',
+    inputFingerprint: detail.inputFingerprint || ''
+  };
+}
+function setCaptionContext(detail = {}) {
+  const context = captionContext(detail);
+  state.captionIdentity = captionSourceIdentity({ ...detail, calendarId: detail.source === 'calendar' ? (detail.itemId || detail.id) : '' });
+  state.captionVersion = captionFingerprint(context);
+  const saved = state.captionIdentity ? resolveCaption({ identity: state.captionIdentity, fingerprint: state.captionVersion }) : null;
+  caption.value = saved?.text || '';
+  state.platformCaptions = {};
+}
+function destinationCaption(channel) { return (state.platformCaptions[channel.key] || resolveCaption({ identity: state.captionIdentity, fingerprint: state.captionVersion, platform: channel.service, destination: channel.key })?.text || '').trim(); }
+function persistCaption(text, channel = null, source = 'manual') { if (!state.captionIdentity || !state.captionVersion || !String(text || '').trim()) return; try { saveCaption({ identity: state.captionIdentity, fingerprint: state.captionVersion, platform: channel?.service || '', destination: channel?.key || '', text, source, approved: true }); } catch (error) { out.textContent = error.message || 'Caption could not be saved.'; } }
+function captionRecoveryRecords() { const records = []; try { const draft = JSON.parse(localStorage.getItem(PUBLISHING_RECOVERY_KEY) || 'null'); if (draft) records.push(draft); const batches = JSON.parse(localStorage.getItem('upplai-design-studio:publishing-batches:v1') || 'null')?.batches || []; batches.forEach(batch => batch.items?.forEach(item => records.push({ calendarId: item.postId, version: item.version, captions: item.captions }))); } catch {} return records; }
+function renderRecoveredCaptions() {
+  const host = q('publishing-caption-recovered'); if (!host) return;
+  const entries = recoveredCaptions(); host.replaceChildren(); host.hidden = !entries.length;
+  if (!entries.length) return;
+  const heading = document.createElement('strong'); heading.textContent = `Recovered captions awaiting approval (${entries.length})`; host.append(heading);
+  entries.forEach(entry => { const row = document.createElement('div'); const label = document.createElement('small'); label.textContent = `${entry.identity} · ${entry.platform || entry.destination || 'shared'} · ${entry.text.length} characters`; const approve = document.createElement('button'); approve.type = 'button'; approve.textContent = 'Approve'; approve.onclick = () => { approveRecoveredCaption(entry); renderRecoveredCaptions(); out.textContent = 'Recovered caption approved. It is now available for its matching post and destination.'; }; row.append(label, approve); host.append(row); });
+}
+function runCaptionRecovery() { try { backupCaptionRepository(); const summary = recoverCaptions(captionRecoveryRecords()); out.textContent = `Caption recovery inspected ${summary.inspected} records, recovered ${summary.recovered}, and kept ${summary.conflicts} newer/manual captions. Recovered captions require review before publishing.`; renderRecoveredCaptions(); } catch (error) { out.textContent = error.message || 'Caption recovery could not complete.'; } }
+function downloadCaptionBackup() {
+  try {
+    const backup = backupCaptionRepository();
+    const file = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), repository: backup }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(file), link = document.createElement('a');
+    link.href = url; link.download = `upplai-caption-backup-${Date.now()}.json`; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    out.textContent = 'Caption backup downloaded.';
+  } catch (error) { out.textContent = error.message || 'Caption backup could not be downloaded.'; }
+}
+const captionRecoveryControls = document.createElement('div');
+captionRecoveryControls.className = 'publishing-caption-recovery';
+captionRecoveryControls.innerHTML = '<button type="button">Download Caption Backup</button><button type="button">Recover Saved Captions</button>';
+captionRecoveryControls.querySelectorAll('button')[0].onclick = downloadCaptionBackup;
+captionRecoveryControls.querySelectorAll('button')[1].onclick = runCaptionRecovery;
+out.before(captionRecoveryControls);
+const recoveredCaptionHost = document.createElement('section'); recoveredCaptionHost.id = 'publishing-caption-recovered'; recoveredCaptionHost.hidden = true; out.before(recoveredCaptionHost); renderRecoveredCaptions();
 const button = q('publishing-prepare');
 const mediaInput = q('publishing-media-input');
 const mediaTrigger = q('publishing-media-trigger');
@@ -54,12 +107,15 @@ const altText = q('publishing-alt-text');
 const resizeHost = document.createElement('section'); resizeHost.id = 'publishing-resize-editor'; resizeHost.hidden = true;
 const resizeTrigger = document.createElement('button'); resizeTrigger.id = 'publishing-resize-media'; resizeTrigger.type = 'button'; resizeTrigger.textContent = 'Prepare Media for Each Platform';
 const resizePanel = document.createElement('section'); resizePanel.id = 'publishing-resize-panel'; resizePanel.hidden = true;
-q('publishing-media').after(resizeTrigger, resizePanel, resizeHost);
+const smartAdaptationHost = document.createElement('section'); smartAdaptationHost.id = 'smart-adaptation-host'; smartAdaptationHost.hidden = true;
+const smartAdaptationTrigger = document.createElement('button'); smartAdaptationTrigger.id = 'publishing-smart-adaptation'; smartAdaptationTrigger.type = 'button'; smartAdaptationTrigger.textContent = 'Open Smart Resize Workspace';
+q('publishing-media').after(smartAdaptationTrigger, resizeTrigger, resizePanel, resizeHost);
+q('publishing-composer').after(smartAdaptationHost);
 const supportedManualMedia = new Set(['image/png','image/jpeg','image/webp','video/mp4','video/quicktime','video/webm']);
 const bytesLabel = bytes => `${(bytes / 1024 / 1024).toFixed(bytes >= 1024 * 1024 ? 1 : 2)} MB`;
 const PUBLISHING_RECOVERY_KEY = 'upplai-design-studio-publishing-draft';
-function savePublishingDraft() { try { localStorage.setItem(PUBLISHING_RECOVERY_KEY, JSON.stringify({ caption: caption.value, instruction: q('publishing-ai-instruction').value, altText: altText.value, captionMode: state.captionMode, altTextMode: state.altTextMode, mode: modeSelect.value, date: q('publishing-date').value, time: q('publishing-time').value, channels: [...state.channels], tab: managementStatusName || 'composer', generatedRef: state.generatedRef || '', mediaRef: state.mediaRef || '', mediaSource: state.mediaSource, existingMedia: state.existingMedia, contentContext: state.contentContext, platformCaptions: state.platformCaptions, platformAltText: state.platformAltText, slideAltText: state.slideAltText, linkedinDocumentTitle: state.linkedinDocumentTitle, approvedVariants: state.approvedVariants })); } catch { /* files and media are intentionally excluded */ } }
-function restorePublishingDraft() { try { const saved = JSON.parse(localStorage.getItem(PUBLISHING_RECOVERY_KEY)); if (!saved || typeof saved !== 'object') return; caption.value = String(saved.caption || ''); q('publishing-ai-instruction').value = String(saved.instruction || ''); altText.value = String(saved.altText || ''); state.captionMode = saved.captionMode === 'platform' ? 'platform' : 'generic'; state.altTextMode = saved.altTextMode === 'platform' ? 'platform' : 'generic'; modeSelect.value = saved.mode === 'schedule' ? 'schedule' : 'now'; q('publishing-date').value = String(saved.date || ''); q('publishing-time').value = String(saved.time || ''); (saved.channels || []).forEach(id => state.channels.add(id)); state.generatedRef = String(saved.generatedRef || '') || null; state.mediaRef = saved.mediaRef || ''; state.mediaSource = saved.mediaSource || (state.generatedRef ? 'generated' : 'none'); state.existingMedia = saved.existingMedia || null; state.contentContext = saved.contentContext || {}; state.platformCaptions = saved.platformCaptions || {}; state.platformAltText = saved.platformAltText || {}; state.slideAltText = saved.slideAltText || []; state.linkedinDocumentTitle = String(saved.linkedinDocumentTitle || ''); state.approvedVariants = saved.approvedVariants || {}; managementStatusName = ['scheduled','sent'].includes(saved.tab) ? saved.tab : 'composer'; } catch { /* invalid recovery data is ignored */ } }
+function savePublishingDraft() { try { localStorage.setItem(PUBLISHING_RECOVERY_KEY, JSON.stringify({ caption: caption.value, instruction: q('publishing-ai-instruction').value, altText: altText.value, captionMode: state.captionMode, altTextMode: state.altTextMode, mode: modeSelect.value, date: q('publishing-date').value, time: q('publishing-time').value, channels: [...state.channels], deliveredDestinations: [...state.deliveredDestinations], tab: managementStatusName || 'composer', generatedRef: state.generatedRef || '', mediaRef: state.mediaRef || '', mediaSource: state.mediaSource, existingMedia: state.existingMedia, contentContext: state.contentContext, captionIdentity: state.captionIdentity, captionVersion: state.captionVersion, platformCaptions: state.platformCaptions, platformAltText: state.platformAltText, slideAltText: state.slideAltText, linkedinDocumentTitle: state.linkedinDocumentTitle, approvedVariants: state.approvedVariants })); } catch { /* files and media are intentionally excluded */ } }
+function restorePublishingDraft() { try { const saved = JSON.parse(localStorage.getItem(PUBLISHING_RECOVERY_KEY)); if (!saved || typeof saved !== 'object') return; caption.value = String(saved.caption || ''); q('publishing-ai-instruction').value = String(saved.instruction || ''); altText.value = String(saved.altText || ''); state.captionMode = saved.captionMode === 'platform' ? 'platform' : 'generic'; state.altTextMode = saved.altTextMode === 'platform' ? 'platform' : 'generic'; modeSelect.value = saved.mode === 'schedule' ? 'schedule' : 'now'; q('publishing-date').value = String(saved.date || ''); q('publishing-time').value = String(saved.time || ''); (saved.channels || []).forEach(id => state.channels.add(id)); (saved.deliveredDestinations || []).forEach(id => state.deliveredDestinations.add(id)); state.generatedRef = String(saved.generatedRef || '') || null; state.mediaRef = saved.mediaRef || ''; state.mediaSource = saved.mediaSource || (state.generatedRef ? 'generated' : 'none'); state.existingMedia = saved.existingMedia || null; state.contentContext = saved.contentContext || {}; state.captionIdentity = String(saved.captionIdentity || ''); state.captionVersion = String(saved.captionVersion || ''); state.platformCaptions = saved.platformCaptions || {}; state.platformAltText = saved.platformAltText || {}; state.slideAltText = saved.slideAltText || []; state.linkedinDocumentTitle = String(saved.linkedinDocumentTitle || ''); state.approvedVariants = saved.approvedVariants || {}; managementStatusName = ['scheduled','sent'].includes(saved.tab) ? saved.tab : 'composer'; } catch { /* invalid recovery data is ignored */ } }
 
 q('publishing-timezone').textContent = `Timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
 restorePublishingDraft();
@@ -70,7 +126,7 @@ function channelLabel(channel) {
   return `${serviceName} — ${channel.name || 'Connected channel'}`;
 }
 
-function channelKey(channel) { return String(channel.connectionId || 'legacy') + ':' + String(channel.id || ''); }
+function channelKey(channel) { const connectionId = String(channel.connectionId || 'legacy'); return String(channel.destinationId || `${channel.provider || 'buffer'}:${connectionId}:${channel.id || channel.providerAccountId || ''}`); }
 function selectedPlatforms() { return [...state.channels].map(id => ({ key: id, ...(state.channelData.get(id) || {}) })).filter(channel => channel.id); }
 function beginMediaLifecycle() { mediaLifecycleVersion += 1; return mediaLifecycleVersion; }
 function validImageFile(file) { return file instanceof Blob && file.size > 0 && /^image\/(png|jpeg|webp)$/i.test(file.type); }
@@ -80,8 +136,9 @@ function invalidateLinkedinDocument() { state.linkedinDocument = null; }
 function isCarousel() { return Boolean(state.carouselFiles.length || state.carouselSlides.length); }
 function selectedResizePlatform() { const channel = selectedPlatforms()[0]; return String(channel?.service || 'platform'); }
 function resizePresetFor(channel) {
-  const recommended = platformFitRecommendations(String(channel?.service || 'platform'), 'image')[0];
-  return formatPresets.find(item => item.id === recommended) || formatPresets.find(item => item.id === 'portrait');
+  const service = String(channel?.service || 'instagram').toLowerCase().replace('twitter', 'x');
+  const shared = formatForPlatform(service, /reel|tiktok/.test(service) ? 'reel' : 'feed');
+  return { id: shared.id, label: shared.label, width: shared.width, height: shared.height };
 }
 function sourceVariantRef() { return state.mediaRef || 'publishing-source'; }
 function clearPreparedVariants() { state.approvedVariants = {}; resizePanel.hidden = true; resizePanel.replaceChildren(); resizeHost.hidden = true; resizeHost.replaceChildren(); }
@@ -130,23 +187,24 @@ async function renderPreparedVariants() {
 async function prepareDestination(channel) {
   if (!(state.media instanceof Blob) || !state.media.type.startsWith('image/')) throw new Error('Choose an image before preparing a platform variant.');
   const source = await sourceImageDimensions(), target = resizePresetFor(channel);
-  const transform = initialResizeTransform(source, target, 'fit');
+  const transform = { ...initialResizeTransform(source, target, 'fit'), background: { mode: 'sampled' } };
   state.approvedVariants[channel.key] = { status: 'preparing', sourceRef: sourceVariantRef(), platform: String(channel.service || 'platform'), width: target.width, height: target.height, preset: target.id };
   await renderPreparedVariants();
   try {
-    const blob = await assertImageDimensions(await renderResizedImage(state.media, transform), target);
-    const ref = `publishing-resize:${sourceVariantRef()}:${channel.key}:${Date.now()}`;
-    await saveMediaVariant(ref, { originalAssetRef: sourceVariantRef(), blob, transform, preset: target.id, platform: String(channel.service || '') });
-    state.approvedVariants[channel.key] = { assetRef: ref, sourceRef: sourceVariantRef(), platform: String(channel.service || ''), width: target.width, height: target.height, preset: target.id, transform, status: 'ready', preparedAt: new Date().toISOString() };
+    const ref = variantIdentity({ sourceId: sourceVariantRef(), target, transform, background: transform.background });
+    const reusable = await loadMediaVariant(ref);
+    const blob = reusable?.blob ? await assertImageDimensions(reusable.blob, target) : await assertImageDimensions(await renderResizedImage(state.media, transform), target);
+    if (!reusable) await saveMediaVariant(ref, { originalAssetRef: sourceVariantRef(), blob, transform, preset: target.id, platform: String(channel.service || ''), background: transform.background, adaptationMethod: 'native' });
+    state.approvedVariants[channel.key] = { assetRef: ref, sourceRef: sourceVariantRef(), platform: String(channel.service || ''), width: target.width, height: target.height, preset: target.id, transform, status: 'ready', preparedAt: new Date().toISOString(), shared: Boolean(reusable) };
   } catch (error) { state.approvedVariants[channel.key] = { status: 'failed', sourceRef: sourceVariantRef(), error: error.message || 'Image rendering failed.' }; throw error; }
 }
 async function openDestinationResize(channel) {
   if (!(state.media instanceof Blob) || !state.media.type.startsWith('image/')) throw new Error('Choose an image before preparing a platform variant.');
   const existing = state.approvedVariants[channel.key], target = existing ? { id: existing.preset, width: existing.width, height: existing.height } : resizePresetFor(channel);
   await mountResizeEditor(resizeHost, { blob: state.media, platform: channelLabel(channel), initial: existing?.transform ? { ...existing.transform, target } : { target }, onSave: async ({ blob, transform, target: savedTarget, preset }) => {
-    const ref = `publishing-resize:${sourceVariantRef()}:${channel.key}:${Date.now()}`;
+    const ref = variantIdentity({ sourceId: sourceVariantRef(), target: savedTarget, transform, background: transform.background || {} });
     await assertImageDimensions(blob, savedTarget);
-    await saveMediaVariant(ref, { originalAssetRef: sourceVariantRef(), blob, transform, preset, platform: String(channel.service || '') });
+    await saveMediaVariant(ref, { originalAssetRef: sourceVariantRef(), blob, transform, preset, platform: String(channel.service || ''), background: transform.background || {}, adaptationMethod: 'native' });
     // A changed crop is deliberately never treated as still approved.
     state.approvedVariants[channel.key] = { assetRef: ref, sourceRef: sourceVariantRef(), platform: String(channel.service || ''), width: savedTarget.width, height: savedTarget.height, preset, transform, status: 'ready', preparedAt: new Date().toISOString() };
     savePublishingDraft(); await renderPreparedVariants();
@@ -159,6 +217,15 @@ async function openPublishingResize() {
   await renderPreparedVariants();
 }
 resizeTrigger.onclick = () => openPublishingResize().catch(error => { out.textContent = error.message || 'Resize editor could not be opened.'; });
+smartAdaptationTrigger.onclick = async () => {
+  if (!(state.media instanceof Blob) || !state.media.type.startsWith('image/')) { out.textContent = 'Choose an image before opening Smart Resize.'; return; }
+  try {
+    await mountSmartAdaptationWorkspace(smartAdaptationHost, { source: state.media, sourceId: sourceVariantRef(), sourceRevision: String(state.contentContext?.inputFingerprint || state.generatedRef || 'v1'), copy: state.contentContext, brand, onVariant: (format, item) => {
+      for (const channel of selectedPlatforms().filter(channel => resizePresetFor(channel).width === format.width && resizePresetFor(channel).height === format.height)) state.approvedVariants[channel.key] = { ...item, sourceRef: sourceVariantRef(), sourceRevision: String(state.contentContext?.inputFingerprint || state.generatedRef || 'v1'), platform: channel.service, preset: format.id };
+      savePublishingDraft(); renderPreparedVariants().catch(() => {});
+    }, onSendToPublishing: values => { out.textContent = `${Object.keys(values).length} approved variant${Object.keys(values).length === 1 ? '' : 's'} retained for the selected Publishing destinations.`; }, onSendToReels: values => { document.dispatchEvent(new CustomEvent('smart-adaptation:reels-ready', { detail: { variants: values } })); out.textContent = `${Object.keys(values).length} approved vertical variant${Object.keys(values).length === 1 ? '' : 's'} sent to Reel Builder.`; } });
+  } catch (error) { out.textContent = error.message || 'Smart Resize could not be opened.'; }
+};
 function renderLinkedinDocumentControl() { const host = q('publishing-linkedin-document'); if (!host) return; const linkedIn = isCarousel() && selectedPlatforms().some(channel => channel.service === 'linkedin'); host.hidden = !linkedIn; if (!linkedIn) return; const input = q('publishing-linkedin-document-title'); const derived = state.contentContext.headline || caption.value.split(/\r?\n/).find(line => line.trim()) || 'Upplai Carousel'; if (!state.linkedinDocumentTitle) state.linkedinDocumentTitle = linkedinDocumentTitle(derived); input.value = state.linkedinDocumentTitle; }
 function renderCaptionPrompts(selectedId = '') { const select = q('caption-prompt-select'); if (!select) return; const prompts = loadSavedCaptionPrompts(); select.replaceChildren(new Option('Select Saved Prompt', ''), ...prompts.map(item => new Option(item.name, item.id))); select.value = selectedId; }
 function selectedCaptionPrompt() { const id = q('caption-prompt-select')?.value; return loadSavedCaptionPrompts().find(item => item.id === id) || null; }
@@ -183,7 +250,7 @@ function renderCopyWorkspaces() {
   q('publishing-ai-generic').hidden = platformMode; q('publishing-ai-copy').hidden = !platformMode; q('publishing-ai-platform').hidden = !platformMode;
   q('caption-mode-generic').classList.toggle('active', !platformMode); q('caption-mode-platform').classList.toggle('active', platformMode);
   q('alt-mode-generic').classList.toggle('active', !altMode); q('alt-mode-platform').classList.toggle('active', altMode);
-  if (platformMode) platformCaptions.replaceChildren(...selected.map(channel => { const wrap = document.createElement('label'); wrap.className = 'publishing-platform-copy'; const title = document.createElement('strong'); title.textContent = channelLabel(channel); const input = document.createElement('textarea'); input.rows = 4; input.value = state.platformCaptions[channel.key] || ''; input.oninput = () => { state.platformCaptions[channel.key] = input.value; savePublishingDraft(); }; const regenerate = makeButton('', `Regenerate ${String(channel.service || 'platform').replace(/^./, x => x.toUpperCase())}`, () => generateOnePlatform(channel)); wrap.append(title, input, regenerate); return wrap; }));
+  if (platformMode) platformCaptions.replaceChildren(...selected.map(channel => { const wrap = document.createElement('label'); wrap.className = 'publishing-platform-copy'; const title = document.createElement('strong'); title.textContent = channelLabel(channel); const input = document.createElement('textarea'); input.rows = 4; input.value = destinationCaption(channel); input.oninput = () => { state.platformCaptions[channel.key] = input.value; persistCaption(input.value, channel); savePublishingDraft(); }; const regenerate = makeButton('', `Regenerate ${String(channel.service || 'platform').replace(/^./, x => x.toUpperCase())}`, () => generateOnePlatform(channel)); wrap.append(title, input, regenerate); return wrap; }));
   if (altMode) platformAlt.replaceChildren(...selected.map(channel => { const wrap = document.createElement('label'); wrap.className = 'publishing-platform-copy'; const title = document.createElement('strong'); title.textContent = `${channelLabel(channel)} Alt Text`; const input = document.createElement('textarea'); input.rows = 3; input.maxLength = 500; input.value = state.platformAltText[channel.key] || ''; input.oninput = () => { state.platformAltText[channel.key] = input.value; savePublishingDraft(); }; wrap.append(title, input); return wrap; }));
   if (state.slideAltText.length) { const slides = document.createElement('div'); slides.className = 'publishing-carousel-alt'; state.slideAltText.forEach((value, index) => { const label = document.createElement('label'); label.textContent = `Slide ${index + 1} Alt Text`; const input = document.createElement('textarea'); input.rows = 3; input.maxLength = 500; input.value = value; input.oninput = () => { state.slideAltText[index] = input.value; savePublishingDraft(); }; label.append(input); slides.append(label); }); platformAlt.hidden = false; platformAlt.replaceChildren(makeButton('', '✨ Generate Alt Text for All Slides', () => generateAssistant('alt')), slides); q('publishing-ai-alt').hidden = true; } else q('publishing-ai-alt').hidden = altMode;
 }
@@ -191,14 +258,32 @@ async function generateAssistant(kind, platformOnly = false) {
   const status = q(kind === 'caption' ? 'publishing-ai-status' : 'publishing-alt-status'); const trigger = q(kind === 'caption' ? (platformOnly ? 'publishing-ai-platform' : 'publishing-ai-generic') : 'publishing-ai-alt');
   trigger.disabled = true; const assistantOperation = showProcessing({ title: kind === 'caption' ? 'Writing your captions…' : (state.carouselSlides.length ? 'Generating slide descriptions…' : 'Generating Alt Text…'), message: kind === 'caption' ? 'Creating caption options for your selected channels.' : (state.carouselSlides.length ? 'Creating accessibility descriptions for each carousel slide.' : 'Creating an accessibility description for your content.') }); status.textContent = kind === 'caption' ? (platformOnly ? 'Generating platform variations…' : 'Generating caption options…') : 'Generating Alt Text…';
   try { const response = await fetch(`/api/ai/generate-${kind === 'caption' ? 'caption' : 'alt-text'}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(await assistantPayload(platformOnly ? 'platform' : state.captionMode)) }); const data = await response.json(); if (!response.ok) throw new Error(data.error?.message || 'AI generation failed.');
-    if (kind === 'caption') { const host = q('publishing-ai-results'); if (platformOnly) { host.replaceChildren(...selectedPlatforms().flatMap(channel => { const heading = document.createElement('h4'); heading.textContent = channelLabel(channel); const options = data.platformCaptions?.[channel.key] || []; const container = document.createElement('div'); renderOptions(container, options, text => { state.platformCaptions[channel.key] = text; renderCopyWorkspaces(); }); return [heading, container]; })); } else renderOptions(host, data.options || [], text => { caption.value = text; }); } else if (data.slideAltText) { state.slideAltText = data.slideAltText; status.textContent = 'Alt Text generated for all carousel slides.'; } else { altText.value = data.altText || ''; }
+    if (kind === 'caption') { const host = q('publishing-ai-results'); if (platformOnly) { host.replaceChildren(...selectedPlatforms().flatMap(channel => { const heading = document.createElement('h4'); heading.textContent = channelLabel(channel); const options = data.platformCaptions?.[channel.key] || []; const container = document.createElement('div'); renderOptions(container, options, text => { state.platformCaptions[channel.key] = text;
+persistCaption(text, channel, 'generated');
+state.captionMode = 'platform';
+renderCopyWorkspaces();
+savePublishingDraft(); }); return [heading, container]; })); } else renderOptions(host, data.options || [], text => {
+  caption.value = text;
+  persistCaption(text, null, 'generated');
+  state.captionMode = 'generic';
+  renderCopyWorkspaces();
+  savePublishingDraft();
+}); } else if (data.slideAltText) { state.slideAltText = data.slideAltText; status.textContent = 'Alt Text generated for all carousel slides.'; } else { altText.value = data.altText || ''; }
     savePublishingDraft(); renderCopyWorkspaces();
     if (kind === 'caption') status.textContent = 'Caption options are ready. Choose one to use it.'; else if (!data.slideAltText) status.textContent = 'Alt Text is ready to edit.';
   } catch (error) { status.textContent = error.message || 'AI generation failed. Your existing content is unchanged.'; } finally { hideProcessing(assistantOperation); trigger.disabled = false; }
 }
 async function generateOnePlatform(channel) {
   const status = q('publishing-ai-status'); const platformCaptionOperation = showProcessing({ title: 'Writing your captions…', message: 'Creating caption options for your selected channels.' }); status.textContent = `Generating ${channel.service || 'platform'} variations…`;
-  try { const response = await fetch('/api/ai/generate-caption', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...await assistantPayload('platform'), platforms: [channel] }) }); const data = await response.json(); if (!response.ok) throw new Error(data.error?.message || 'AI generation failed.'); const options = data.platformCaptions?.[channel.key] || []; const host = q('publishing-ai-results'); const heading = document.createElement('h4'); heading.textContent = channelLabel(channel); const result = document.createElement('div'); renderOptions(result, options, text => { state.platformCaptions[channel.key] = text; renderCopyWorkspaces(); }); host.replaceChildren(heading, result); status.textContent = `${channel.service || 'Platform'} options are ready.`; } catch (error) { status.textContent = error.message || 'AI generation failed. Your caption is unchanged.'; } finally { hideProcessing(platformCaptionOperation); }
+  try { const response = await fetch('/api/ai/generate-caption', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...await assistantPayload('platform'), platforms: [{
+  ...channel,
+  channelId: channel.id,
+  id: channel.key
+}]}) }); const data = await response.json(); if (!response.ok) throw new Error(data.error?.message || 'AI generation failed.'); const options = data.platformCaptions?.[channel.key] || []; const host = q('publishing-ai-results'); const heading = document.createElement('h4'); heading.textContent = channelLabel(channel); const result = document.createElement('div'); renderOptions(result, options, text => { state.platformCaptions[channel.key] = text;
+persistCaption(text, channel, 'generated');
+state.captionMode = 'platform';
+renderCopyWorkspaces();
+savePublishingDraft(); }); host.replaceChildren(heading, result); status.textContent = `${channel.service || 'Platform'} options are ready.`; } catch (error) { status.textContent = error.message || 'AI generation failed. Your caption is unchanged.'; } finally { hideProcessing(platformCaptionOperation); }
 }
 
 function setMediaState(source, message = 'Text-only post') {
@@ -288,16 +373,31 @@ async function loadChannels() {
   let data = null;
   try {
     const response = await fetch('/api/buffer/channels');
-    data = await response.json();
-    if (!response.ok) throw new Error('Channel loading failed');
+    data = response.ok ? await response.json() : { channels: [], connections: [], bufferError: 'Buffer discovery is unavailable.' };
+    const zernioResponse = await fetch('/api/zernio/connections').catch(() => null);
+    const zernioData = zernioResponse?.ok ? await zernioResponse.json() : { connections: [], zernioError: 'Zernio discovery is unavailable.' };
+    const zernioChannels = [];
+    await Promise.all((zernioData.connections || []).filter(connection => connection.status === 'connected').map(async connection => {
+      const accountsResponse = await fetch(`/api/zernio/connections/${encodeURIComponent(connection.id)}/accounts`);
+      if (!accountsResponse.ok) return;
+      const accounts = (await accountsResponse.json()).accounts || [];
+      accounts.forEach(account => zernioChannels.push(normalizeDestination(account, { provider: 'zernio', connectionId: connection.id, connectionName: connection.name, connectionStatus: connection.status })));
+    }));
+    data.connections = [...(data.connections || []), ...(zernioData.connections || [])];
 
-    const channels = data.channels || [];
-    q('publishing-status').textContent = `${channels.length} channel${channels.length === 1 ? '' : 's'} connected`;
+    const connectionChoice = q('publishing-connection')?.value || 'all';
+    const preferredConnection = resolvePublishingConnection({ preferences: loadPublishingPreferences() });
+    const allChannels = [...(data.channels || []).map(channel => normalizeDestination(channel, { provider: 'buffer', connectionId: channel.connectionId || 'legacy', connectionName: (data.connections || []).find(connection => connection.id === channel.connectionId)?.name })), ...zernioChannels];
+    const visible = allChannels.filter(channel => connectionChoice === 'preferences' ? connectionFilterMatches(channel, preferredConnection, data.connections) : connectionFilterMatches(channel, connectionChoice, data.connections));
+    const selectedProviders = new Set([...state.channels].map(key => state.channelData.get(key)?.provider).filter(Boolean));
+    q('publishing-status').textContent = `${visible.length} available · ${state.channels.size} selected across ${selectedProviders.size} provider${selectedProviders.size === 1 ? '' : 's'}${data.bufferError ? ' · Buffer unavailable' : ''}${zernioData.zernioError ? ' · Zernio unavailable' : ''}`;
     const connectionHost = q('publishing-connections');
-    connectionHost.replaceChildren(...(data.connections || []).map(connection => { const item = document.createElement('small'); item.className = `publishing-connection ${connection.status || 'connected'}`; item.textContent = `${connection.name} · ${connection.status === 'connected' ? `Connected · ${connection.channelCount} channels` : (connection.error || 'Buffer channel retrieval failed.')}`; return item; }));
+    connectionHost.replaceChildren(...(data.connections || []).map(connection => { const item = document.createElement('small'); const count = Number.isFinite(Number(connection.accountCount)) ? Number(connection.accountCount) : Number(connection.channelCount) || 0; const provider = connection.provider === 'zernio' ? 'Zernio' : 'Buffer'; item.className = `publishing-connection ${connection.status || 'connected'}`; item.textContent = `${connection.name} · ${provider} · ${connection.status === 'connected' ? `Connected · ${count} account${count === 1 ? '' : 's'}` : (connection.error || `${provider} connection is unavailable.`)}`; return item; }));
     if (data.duplicates?.length) connectionHost.append(Object.assign(document.createElement('small'), { className: 'publishing-connection warning', textContent: `${data.duplicates.length} duplicate destination hidden to prevent double publishing.` }));
-    state.channelLabels.clear(); state.channelData.clear();
-    q('publishing-channels').replaceChildren(...channels.map((channel) => {
+    // Keep cached selected destinations even when their card is filtered out.
+    // This makes filters a view control rather than an architectural limiter.
+    allChannels.forEach(channel => { const key = channelKey(channel); state.channelLabels.set(key, channelLabel(channel)); state.channelData.set(key, { ...channel, id: channel.providerAccountId || channel.id, service: channel.platform || channel.service, destinationId: key }); });
+    q('publishing-channels').replaceChildren(...visible.map((channel) => {
       const row = document.createElement('label');
       const input = document.createElement('input');
       const copy = document.createElement('span');
@@ -308,18 +408,17 @@ async function loadChannels() {
       input.type = 'checkbox';
       const key = channelKey(channel);
       input.value = key;
-      service.textContent = String(channel.service || 'Channel').replace(/^./, (letter) => letter.toUpperCase());
-      name.textContent = channel.name || 'Connected channel';
+      service.textContent = String(channel.platform || 'Channel').replace(/^./, (letter) => letter.toUpperCase());
+      name.textContent = `${channel.name || 'Connected account'}${channel.username ? ` · @${channel.username}` : ''} · ${channel.provider === 'zernio' ? 'Zernio' : 'Buffer'} · ${channel.connectionName || channel.connectionId}`;
       copy.append(service, name);
       input.checked = state.channels.has(key);
       input.onchange = () => { input.checked ? state.channels.add(key) : state.channels.delete(key); savePublishingDraft(); renderCopyWorkspaces(); renderLinkedinDocumentControl(); if (!resizePanel.hidden) renderPreparedVariants().catch(() => {}); };
       state.channelLabels.set(key, channelLabel(channel));
-      state.channelData.set(key, channel);
+      state.channelData.set(key, { ...channel, id: channel.providerAccountId || channel.id, service: channel.platform || channel.service, destinationId: key });
       row.append(input, copy);
       return row;
     }));
-    const activeKeys = new Set([...state.channelData.keys()]);
-    for (const key of state.channels) if (!activeKeys.has(key)) state.channels.delete(key);
+    if (!visible.length) q('publishing-channels').replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: connectionChoice.startsWith('zernio-') ? 'This Zernio connection is verified, but no connected social accounts are available.' : 'No connected social accounts match this view.' }));
     savePublishingDraft();
     renderLinkedinDocumentControl();
   } catch (error) {
@@ -390,8 +489,11 @@ async function uploadApprovedVariants(selected) {
   const hostedByAsset = new Map();
   for (const [destination, variant] of requested) {
     if (variant.status !== 'approved') throw new Error(`Review and approve the prepared media for ${state.channelLabels.get(destination) || destination} before publishing.`);
-    if (variant.sourceRef !== sourceVariantRef()) throw new Error(`The approved media for ${state.channelLabels.get(destination) || destination} belongs to an older source image. Prepare it again.`);
     const stored = await loadMediaVariant(variant.assetRef);
+    // Smart Resize v1 initially omitted sourceRef from the Publishing draft.
+    // Accept only legacy records whose persisted authoritative source matches.
+    const sourceMatches = variant.sourceRef === sourceVariantRef() || (!variant.sourceRef && stored?.originalAssetRef === sourceVariantRef());
+    if (!sourceMatches) throw new Error(`The approved media for ${state.channelLabels.get(destination) || destination} belongs to an older source image. Use Prepare Again for this destination; the original artwork was not changed.`);
     if (!stored?.blob || !stored.blob.size) throw new Error(`Approved media for ${destination} is missing from this browser. Reopen Resize and prepare it again.`);
     if (!/^image\/(png|jpeg|webp)$/i.test(stored.blob.type)) throw new Error(`Approved media for ${destination} has an unsupported image type.`);
     const dimensions = await imageDimensions(stored.blob);
@@ -451,6 +553,8 @@ async function prepareLinkedinDocument(selected) {
 }
 
 function reset() {
+  const hasDraft = Boolean(caption.value.trim() || state.media || state.mediaRef || state.generatedRef || state.channels.size);
+  if (hasDraft && !confirm('Start a new post? Your current publishing draft, prepared media, and captions will be discarded.')) return false;
   state.mediaRef = '';
   state.media = null;
   state.uploaded = null;
@@ -462,6 +566,7 @@ function reset() {
   state.existingMedia = null;
   clearPreparedVariants();
   state.channels.clear();
+  state.deliveredDestinations.clear();
   state.platformCaptions = {}; state.platformAltText = {}; state.slideAltText = []; state.contentContext = {};
   caption.value = '';
   altText.value = '';
@@ -470,22 +575,31 @@ function reset() {
   q('publishing-channels').querySelectorAll('input').forEach((input) => { input.checked = false; });
   setMediaState('none');
   renderCopyWorkspaces();
+  try { localStorage.removeItem(PUBLISHING_RECOVERY_KEY); } catch { /* storage may be unavailable */ }
+  return true;
 }
 
-q('publishing-new').onclick = reset;
+q('publishing-new').onclick = () => reset();
 q('caption-prompt-select').onchange = () => { const item = selectedCaptionPrompt(); if (item) q('publishing-ai-instruction').value = item.prompt; };
 q('caption-prompt-save').onclick = () => manageCaptionPrompt('save');
 q('caption-prompt-rename').onclick = () => manageCaptionPrompt('rename');
 q('caption-prompt-duplicate').onclick = () => manageCaptionPrompt('duplicate');
 q('caption-prompt-delete').onclick = () => manageCaptionPrompt('delete');
 renderCaptionPrompts();
-q('caption-mode-generic').onclick = () => { state.captionMode = 'generic'; renderCopyWorkspaces(); };
-q('caption-mode-platform').onclick = () => { state.captionMode = 'platform'; renderCopyWorkspaces(); };
+q('caption-mode-generic').onclick = () => {
+  state.captionMode = 'generic';
+  renderCopyWorkspaces();
+  savePublishingDraft();
+};q('caption-mode-platform').onclick = () => {
+  state.captionMode = 'platform';
+  renderCopyWorkspaces();
+  savePublishingDraft();
+};
 q('alt-mode-generic').onclick = () => { state.altTextMode = 'generic'; renderCopyWorkspaces(); };
 q('alt-mode-platform').onclick = () => { state.altTextMode = 'platform'; renderCopyWorkspaces(); };
 q('publishing-ai-generic').onclick = () => generateAssistant('caption');
 q('publishing-ai-platform').onclick = () => generateAssistant('caption', true);
-q('publishing-ai-copy').onclick = () => { selectedPlatforms().forEach(channel => { state.platformCaptions[channel.key] = caption.value; }); renderCopyWorkspaces(); };
+q('publishing-ai-copy').onclick = () => { selectedPlatforms().forEach(channel => { state.platformCaptions[channel.key] = caption.value; persistCaption(caption.value, channel); }); renderCopyWorkspaces(); };
 q('publishing-ai-alt').onclick = () => generateAssistant('alt');
 mediaTrigger.onclick = () => mediaInput.click();
 mediaDropzone.onclick = event => { if (event.target !== mediaTrigger) mediaInput.click(); };
@@ -494,6 +608,9 @@ mediaDropzone.onkeydown = event => { if (event.key === 'Enter' || event.key === 
 ['dragleave','drop'].forEach(type => mediaDropzone.addEventListener(type, event => { event.preventDefault(); mediaDropzone.classList.remove('dragging'); }));
 mediaDropzone.addEventListener('drop', event => { const files = event.dataTransfer?.files; if (!files?.length) return; const transfer = new DataTransfer(); [...files].forEach(file => transfer.items.add(file)); mediaInput.files = transfer.files; mediaInput.dispatchEvent(new Event('change')); });
 q('publishing-retry-channels').onclick = loadChannels;
+q('publishing-connection')?.addEventListener('change', () => { loadChannels(); savePublishingDraft(); });
+q('publishing-select-visible')?.addEventListener('click', () => { q('publishing-channels').querySelectorAll('input[type="checkbox"]').forEach(input => state.channels.add(input.value)); savePublishingDraft(); loadChannels(); renderCopyWorkspaces(); });
+q('publishing-clear-selected')?.addEventListener('click', () => { state.channels.clear(); savePublishingDraft(); loadChannels(); renderCopyWorkspaces(); });
 modeSelect.onchange = syncModeControl;
 document.querySelectorAll('[data-publishing-mode]').forEach((control) => {
   control.onclick = () => {
@@ -552,15 +669,36 @@ turnIntoReel.onclick = async () => {
 button.onclick = async () => {
   if (state.busy) return;
   const selected = selectedPlatforms();
-  const missingPlatformCaption = state.captionMode === 'platform' && selected.some(channel => !(state.platformCaptions[channel.key] || '').trim());
-  const activeCaption = state.captionMode === 'platform' ? (missingPlatformCaption ? '' : (caption.value.trim() || state.platformCaptions[selected[0]?.key] || '')) : caption.value;
+  const resolvedDestinationCaptions = Object.fromEntries(selected.map(channel => [channel.key, destinationCaption(channel)]));
+  const missingPlatformCaption = state.captionMode === 'platform' && selected.some(channel => !resolvedDestinationCaptions[channel.key]);
+  const activeCaption = state.captionMode === 'platform'
+  ? (missingPlatformCaption ? '' : (resolvedDestinationCaptions[selected[0]?.key] || '').trim())
+  : caption.value.trim();
   if (!activeCaption.trim() || !state.channels.size) {
     out.textContent = state.captionMode === 'platform' && missingPlatformCaption ? 'Add a caption for every selected channel.' : 'Add a caption and select at least one channel.';
     return;
   }
 
-  const schedule = modeSelect.value === 'schedule';
-  let dueAt;
+  const zernioSelected = selected.filter(
+  channel => channel.provider === 'zernio'
+);
+
+if (
+  zernioSelected.length &&
+  state.captionMode === 'platform' &&
+  new Set(
+    zernioSelected.map(channel =>
+      destinationCaption(channel)
+    )
+  ).size > 1
+) {
+  out.textContent =
+    'These Zernio destinations have different captions. Publish each destination separately to preserve its caption.';
+  return;
+}
+
+const schedule = modeSelect.value === 'schedule';
+let dueAt = null;
   if (schedule) {
     const local = `${q('publishing-date').value}T${q('publishing-time').value}`;
     if (!q('publishing-date').value || !q('publishing-time').value || Number.isNaN(Date.parse(local)) || Date.parse(local) <= Date.now()) {
@@ -570,7 +708,10 @@ button.onclick = async () => {
     dueAt = new Date(local).toISOString();
   }
 
-  const confirmation = schedule
+  const previouslyDelivered = selected.filter(channel => state.deliveredDestinations.has(channel.key));
+  const confirmation = previouslyDelivered.length
+    ? `Some selected destinations already accepted this draft: ${previouslyDelivered.map(channelLabel).join(', ')}. Submit again only if you intentionally want another delivery?`
+    : schedule
     ? `Schedule this post for ${q('publishing-date').value} ${q('publishing-time').value} on ${state.channels.size} selected channel(s)?`
     : `Publish this post to ${state.channels.size} selected channel(s) now?`;
   if (!confirm(confirmation)) return;
@@ -584,13 +725,36 @@ button.onclick = async () => {
     const media = await uploadOnce();
     const mediaByDestination = { ...approvedMediaByDestination, ...await prepareLinkedinDocument(selected) };
     updateProcessing(publishOperation, { title: schedule ? 'Scheduling your post…' : 'Publishing your post…', message: (state.carouselFiles.length || state.carouselSlides.length) ? 'Uploading and publishing your carousel in the correct slide order.' : schedule ? 'Preparing your content for scheduled publishing.' : 'Sending your content to the selected channels.' });
-    const response = await fetch('/api/publishing/posts', {
+    const zernio = selected.length && selected.every(channel => channel.provider === 'zernio');
+    const mixed = selected.some(channel => channel.provider === 'zernio') && selected.some(channel => channel.provider === 'buffer');
+    if (mixed) {
+      const prepared = await fetch('/api/publishing/unified/prepare', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operationId: crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`, destinations: selected.map(channel => ({ id: channel.key, provider: channel.provider, connectionId: channel.connectionId, providerAccountId: channel.providerAccountId || channel.id, platform: channel.platform || channel.service })), mode: schedule ? 'customScheduled' : 'shareNow', dueAt, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) });
+      const plan = await prepared.json();
+      if (!prepared.ok) throw new Error(plan.error?.message || 'Could not prepare the mixed-provider operation.');
+      out.textContent = `Prepared ${plan.deliveries.length} independent deliveries across ${plan.providers.length} provider connections. ${plan.warning || 'Ready for delivery.'}`;
+      return;
+    }
+    const zernioMedia = media?.type === 'carousel' ? (media.items || []).map(item => ({ type: item.resourceType === 'video' ? 'video' : 'image', url: item.url })) : media?.url ? [{ type: media.resourceType === 'video' ? 'video' : 'image', url: media.url }] : [];
+    const response = await fetch(zernio ? '/api/zernio/posts' : '/api/publishing/posts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(zernio ? {
+        connectionId: selected[0].connectionId,
+        content: activeCaption,
+        destinations: selected.map(channel => ({ platform: channel.platform || channel.service, providerAccountId: channel.providerAccountId || channel.id })),
+        mediaItems: zernioMedia,
+        ...(dueAt ? { scheduledFor: dueAt, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {})
+      } : {
         text: activeCaption,
         tiktokTitle: state.contentContext.headline || '',
-        ...(state.captionMode === 'platform' ? { channelTexts: Object.fromEntries(selectedPlatforms().map(channel => [channel.key, state.platformCaptions[channel.key] || caption.value]).filter(([, text]) => text.trim())) } : {}),
+        ...(state.captionMode === 'platform' ? {
+  channelTexts: Object.fromEntries(
+    selectedPlatforms().map(channel => [
+      `${channel.connectionId || 'legacy'}:${channel.id}`,
+      resolvedDestinationCaptions[channel.key]
+    ])
+  )
+} : {}),
         accessibility: { altTextMode: state.altTextMode, genericAltText: altText.value, platformAltText: state.platformAltText, carouselSlideAltText: state.slideAltText },
         destinations: selectedPlatforms().map(channel => ({ connectionId: channel.connectionId || 'legacy', channelId: channel.id })),
         mode: schedule ? 'customScheduled' : 'shareNow',
@@ -600,7 +764,18 @@ button.onclick = async () => {
       })
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error?.message || 'Publishing failed.');
+    if (!response.ok && (!Array.isArray(data.results) || !data.results.length)) throw new Error(data.error?.message || 'Publishing failed.');
+    if (zernio) {
+      if (data.accepted) selected.forEach(channel => state.deliveredDestinations.add(channel.key));
+      savePublishingDraft();
+      const status = data.deliveryStatus || 'unknown';
+      out.textContent = data.accepted
+        ? `✓ ${selected.map(channel => state.channelLabels.get(channel.key) || channel.name || channel.platform || channel.service).join(', ')}\n  ${status === 'published' ? 'Published' : status === 'scheduled' ? 'Scheduled' : 'Accepted by Zernio'}${data.postId ? ` · ${data.postId}` : ''}`
+        : `? Zernio accepted the request transport but did not return a post identifier. Delivery is awaiting confirmation; it will not be retried automatically.`;
+      return;
+    }
+    data.results.filter(result => result.success).forEach(result => state.deliveredDestinations.add(`${result.provider || 'buffer'}:${result.connectionId || 'legacy'}:${result.channelId}`));
+    savePublishingDraft();
     out.textContent = data.results.map((result) => {
       const label = state.channelLabels.get(`${result.connectionId || 'legacy'}:${result.channelId}`) || 'Selected channel';
       return result.success
@@ -620,6 +795,9 @@ button.onclick = async () => {
 document.addEventListener('publishing:generated', async (event) => {
   const result = event.detail || {};
   const completion = result.completion;
+  const incomingIdentity = captionSourceIdentity({ ...result, calendarId: result.source === 'calendar' ? (result.itemId || result.id) : '' });
+  const incomingVersion = captionFingerprint(captionContext(result));
+  const preserveCaption = Boolean(incomingIdentity && incomingIdentity === state.captionIdentity && incomingVersion && incomingVersion === state.captionVersion);
   const preserveAltText = Boolean(result.resultRef && result.resultRef === state.generatedRef);
   const carousel = handoffCarousel(result);
   beginMediaLifecycle();
@@ -638,8 +816,12 @@ document.addEventListener('publishing:generated', async (event) => {
   state.existingMedia = null;
   mediaInput.value = '';
   if (!preserveAltText) { altText.value = ''; state.platformAltText = {}; state.slideAltText = []; }
-  state.platformCaptions = {};
-  caption.value = [result.headline, result.supportingCopy, result.cta].filter(Boolean).join('\n\n');
+  if (!preserveCaption) {
+    setCaptionContext(result);
+    state.captionMode = 'generic';
+  }
+
+q('publishing-ai-results').replaceChildren();
   state.contentContext = { ...state.contentContext, headline: result.headline || '', supportingCopy: result.supportingCopy || '', cta: result.cta || '', carousel, brand: { name: brand.name || 'Upplai', aiInstruction: brand.aiInstruction || '' } };
   if (!preserveAltText && Array.isArray(carousel?.slides)) state.slideAltText = carousel.slides.map(() => '');
 
@@ -728,7 +910,7 @@ function managementMedia(post) {
 }
 
 function scheduleAgain(post) {
-  reset();
+  if (!reset()) return;
   caption.value = post.text || '';
   if (post.channelId) {
     state.channels.add(`${post.connectionId || 'legacy'}:${post.channelId}`);
@@ -785,7 +967,7 @@ function showPublishingTab(tab) {
 }
 document.querySelectorAll('[data-publishing-tab]').forEach(button => { button.onclick = () => showPublishingTab(button.dataset.publishingTab); });
 q('publishing-management-refresh').onclick = loadManagement;
-caption.addEventListener('input', savePublishingDraft); altText.addEventListener('input', savePublishingDraft); q('publishing-ai-instruction').addEventListener('input', savePublishingDraft); modeSelect.addEventListener('change', savePublishingDraft); q('publishing-date').addEventListener('input', savePublishingDraft); q('publishing-time').addEventListener('input', savePublishingDraft);
+caption.addEventListener('input', () => { persistCaption(caption.value); savePublishingDraft(); }); altText.addEventListener('input', savePublishingDraft); q('publishing-ai-instruction').addEventListener('input', savePublishingDraft); modeSelect.addEventListener('change', savePublishingDraft); q('publishing-date').addEventListener('input', savePublishingDraft); q('publishing-time').addEventListener('input', savePublishingDraft);
 if (managementStatusName !== 'composer') showPublishingTab(managementStatusName);
 
 // Rehydrate media without replaying the handoff (which would overwrite edited copy).

@@ -6,7 +6,7 @@ import { createCanvasPainter } from '/src/reel-canvas.js';
 import { ReelMedia } from '/src/reel-media.js';
 import { renderReel, mp4RecordingType } from '/src/reel-renderer.js';
 import { handoffToPublishing } from '/src/publishing-handoff.mjs';
-import { audioLibrary } from './audio-library.js';
+import { audioLibrary } from '/src/audio-library-service.mjs';
 import { navigateBackFromWorkspace } from './navigation.js';
 import { activeBrandContext } from '/src/ai-style.js';
 const q=id=>document.getElementById(id), key='upplai-reel-project';
@@ -270,6 +270,15 @@ document.addEventListener('reel:use-rendered-designs', async event => {
     detail.completion?.reject(error);
     if(!detail.completion)alert(error.message||'Design could not be added to Reel.');
   }
+});
+// Smart Resize hands off only explicitly approved vertical artwork. The blob
+// remains in the shared IndexedDB repository; this scene import preserves the
+// user's existing audio/timing controls and avoids another padding pass.
+document.addEventListener('smart-adaptation:reels-ready', async event => {
+  const approved = Object.values(event.detail?.variants || {}).filter(value => value?.blob instanceof Blob && value.width === 1080 && value.height === 1920);
+  if (!approved.length) return;
+  try { await useUploadedMedia(approved.map(value => new File([value.blob], 'approved-vertical.png', { type: value.blob.type || 'image/png' })), { title: 'Approved vertical variant', source: 'smart-adaptation', sourceKind: 'approved-variant' }); q('reel-start-status').textContent = `${approved.length} approved vertical variant${approved.length === 1 ? '' : 's'} added without extra framing.`; }
+  catch (error) { q('reel-start-status').textContent = error.message || 'Approved vertical variant could not be added.'; }
 });
 document.addEventListener('reel:use-uploaded-media', async event => {
   const detail=event.detail||{};

@@ -1,0 +1,27 @@
+{
+  "research_date": "2026-10-26",
+  "requested_window": [
+    "2025-10-26",
+    "2026-10-26"
+  ],
+  "priority_window": [
+    "2026-04-26",
+    "2026-10-26"
+  ],
+  "context_channel_profiles": 50,
+  "strict_primary_verified_recent_successful_ai_channels": 0,
+  "source_reported_recent_profiles": 3,
+  "source_reported_priority_six_month_profiles": 0,
+  "selected_video_records": 307,
+  "source_reported_at_least_100k": 257,
+  "youtube_oembed_identity_checks": 100,
+  "successful_identity_checks": 100,
+  "videos_watched": 0,
+  "transcripts_inspected": 0,
+  "official_data_api_used": false,
+  "planned_videos": 34,
+  "planned_shorts": 30,
+  "planned_long": 4,
+  "complete_scripts": 10,
+  "cohort_limitation": "50 contextual profiles are not 50 qualified recent AI successes"
+}

@@ -39,7 +39,7 @@ test('multi-page, carousel, Calendar, and Review handoffs retain stored result r
   assert.match(carousel, /await saveCalendarAsset\(resultRef, result\)/);
   assert.match(carousel, /contentFormat: 'carousel'/);
   assert.match(calendar, /if \(canReview\) \{/);
-  assert.match(calendar, /'publishing:generated'/);
+  assert.match(calendar, /sendCalendarResultToPublishing/);
 });
 
 test('the Publishing receiver keeps source identity and settles errors visibly', async () => {
@@ -48,6 +48,14 @@ test('the Publishing receiver keeps source identity and settles errors visibly',
   assert.match(publishing, /contentType: result\.contentType \|\| result\.contentFormat \|\| 'single-image'/);
   assert.match(publishing, /const publishingHandoffOperation = showProcessing[\s\S]*?finally \{ hideProcessing\(publishingHandoffOperation\); \}/);
   assert.match(publishing, /Generated design could not be loaded/);
+});
+
+test('Zernio selections keep their normalized platform when rendering and submitting destinations', async () => {
+  const publishing = await file('public/publishing.js');
+  assert.match(publishing, /state\.channelData\.set\(key, \{ \.\.\.channel, id: channel\.providerAccountId \|\| channel\.id, service: channel\.platform \|\| channel\.service/);
+  assert.match(publishing, /platform: channel\.platform \|\| channel\.service, providerAccountId: channel\.providerAccountId \|\| channel\.id/);
+  assert.match(publishing, /data\.accepted\) selected\.forEach/);
+  assert.match(publishing, /Delivery is awaiting confirmation; it will not be retried automatically/);
 });
 
 test('handoff success waits until the receiving Publishing handler confirms persisted media', async () => {
@@ -71,11 +79,21 @@ test('handoff failure rejects instead of allowing a false sender success message
   } finally { globalThis.CustomEvent = previous; }
 });
 
+test('handoff fails visibly when no receiver settles the completion callback', async () => {
+  const previous = globalThis.CustomEvent;
+  globalThis.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init.detail; } };
+  try {
+    const target = { dispatchEvent() {} };
+    await assert.rejects(handoffToPublishing({ resultRef: 'one' }, target, { timeoutMs: 5 }), /did not finish preparing/);
+  } finally { globalThis.CustomEvent = previous; }
+});
+
 test('senders await the real Publishing persistence and carousel preparation before success', async () => {
   const root = new URL('../', import.meta.url);
-  const [app, carousel, publishing] = await Promise.all(['public/app.js', 'public/carousel.js', 'public/publishing.js'].map(path => readFile(new URL(path, root), 'utf8')));
+  const [app, carousel, publishing, calendar] = await Promise.all(['public/app.js', 'public/carousel.js', 'public/publishing.js', 'public/calendar-table.js'].map(path => readFile(new URL(path, root), 'utf8')));
   assert.match(app, /await handoffToPublishing\([\s\S]*?status\.textContent = 'Design ready in Publishing\.'/);
   assert.match(carousel, /await handoffToPublishing\(/);
+  assert.match(calendar, /await handoffToPublishing\(publishingCalendarResult\(row\)\)/);
   assert.match(publishing, /await savePublishingMedia\(state\.carouselFiles[\s\S]*?completion\?\.resolve/);
   assert.match(publishing, /await savePublishingMedia\(state\.media[\s\S]*?completion\?\.resolve/);
   assert.match(publishing, /completion\?\.reject\(error\)/);

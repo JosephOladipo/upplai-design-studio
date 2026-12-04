@@ -12,6 +12,7 @@ const calendarButton =
   document.getElementById('nav-calendar');
 const reviewButton = document.getElementById('nav-review');
 const publishingButton = document.getElementById('nav-publishing');
+const publishingConnectionsButton = document.getElementById('nav-publishing-connections');
 const reelsButton = document.getElementById('nav-reels');
 
 const createSection =
@@ -25,6 +26,7 @@ const calendarSection =
   document.getElementById('section-calendar');
 const reviewSection = document.getElementById('section-review');
 const publishingSection = document.getElementById('section-publishing');
+const publishingConnectionsSection = document.getElementById('section-publishing-connections');
 const reelsSection = document.getElementById('section-reels');
 const WORKSPACE_KEY = 'upplai-design-studio-active-workspace';
 const backButton = document.getElementById('app-back');
@@ -32,7 +34,7 @@ const mobileNavToggle = document.getElementById('mobile-nav-toggle');
 let applyingHistory = false;
 let activeWorkspace = 'create';
 let previousWorkspace = 'create';
-const validWorkspaces = new Set(['home', 'create', 'brand', 'calendar', 'review', 'publishing','reels','audio']);
+const validWorkspaces = new Set(['home', 'create', 'brand', 'calendar', 'review', 'publishing', 'publishing-connections','reels','audio']);
 
 
 export function navigateToWorkspace(section, { history = true } = {}) {
@@ -45,7 +47,7 @@ export function navigateToWorkspace(section, { history = true } = {}) {
     create: [createButton, createSection],
     brand: [brandButton, brandSection],
     calendar: [calendarButton, calendarSection],
-    review: [reviewButton, reviewSection], publishing: [publishingButton, publishingSection], reels: [reelsButton, reelsSection]
+    review: [reviewButton, reviewSection], publishing: [publishingButton, publishingSection], 'publishing-connections': [publishingConnectionsButton, publishingConnectionsSection], reels: [reelsButton, reelsSection]
   };
 
   for (const [name, [button, content]] of Object.entries(sections)) {
@@ -84,6 +86,7 @@ calendarButton.addEventListener(
 );
 reviewButton.addEventListener('click', () => navigateToWorkspace('review'));
 publishingButton.addEventListener('click', () => navigateToWorkspace('publishing'));
+publishingConnectionsButton.addEventListener('click', () => navigateToWorkspace('publishing-connections'));
 reelsButton.addEventListener('click', () => navigateToWorkspace('reels'));
 mobileNavToggle?.addEventListener('click', () => {
   const open = document.body.classList.toggle('mobile-nav-open');

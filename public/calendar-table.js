@@ -3,7 +3,7 @@ import {
   rowsInOrder, selectAllRows, selectTodayRows, selectUngeneratedRows, getSelectedRowsInOrder, bulkEditCalendarRows, bulkFieldValue
 } from '/src/calendar.js';
 import { createCalendarQueue, todayEligibleIds, calendarSingleImageInput } from '/src/calendar-generation.js';
-import { calendarResultRef, saveCalendarAsset, loadCalendarAsset, removeCalendarAsset, saveMediaVariant, loadMediaVariant } from '/src/calendar-assets.js';
+import { calendarResultRef, saveCalendarAsset, loadCalendarAsset, removeCalendarAsset, saveMediaVariant, loadMediaVariant, listMediaVariants } from '/src/calendar-assets.js';
 import { generateCalendarDesign } from '/app.js';
 import { generateCarouselDesign, generateCarouselStudio, studioProjectToDraft } from '/carousel.js';
 import { generateMultiPageDesign } from '/multi-page.js';
@@ -15,6 +15,10 @@ import { visualStyles, subjectTypes, compositions } from '/src/ai-plan.mjs';
 import { createBatch, saveBatch, loadBatches, batchSummary, prepareBatch, publishReadyBatch, calendarSchedule } from '/src/batch-production.mjs?v=calendar-recovery-1';
 import { platformFitRecommendations, imageDimensions, initialResizeTransform, renderResizedImage } from '/src/media-resize.mjs';
 import { formatPresets } from '/src/design-format.js';
+import { handoffToPublishing } from '/src/publishing-handoff.mjs';
+import { captionSourceIdentity, captionFingerprint, resolveCaption, saveCaption } from '/src/caption-repository.js';
+import { mountSmartAdaptationWorkspace } from '/src/smart-adaptation-workspace.mjs';
+import { mountSmartAdaptationBatchWorkspace } from '/src/smart-adaptation-batch.mjs';
 
 const labels = {
   ready: 'Ready',
@@ -136,6 +140,39 @@ const publishingCalendarResult = row => ({
   contentFormat: row.contentFormat === 'reel' ? 'reel' : plannedCalendarFormat(row),
   ...(row.contentFormat === 'reel' ? { reelMediaRef: row.reelRenderRef || '' } : {})
 });
+async function sendCalendarResultToPublishing(row, control = null) {
+  if (!row?.resultRef && !row?.reelRenderRef) throw new Error('This post has no saved generated media. Generate or restore the design before sending it to Publish.');
+  if (control) control.disabled = true;
+  calendarStatus.textContent = 'Preparing the saved design for Publishing…';
+  try {
+    await handoffToPublishing(publishingCalendarResult(row));
+    calendarStatus.textContent = 'Design ready in Publishing.';
+  } catch (error) {
+    calendarStatus.textContent = error.message || 'This design could not be prepared for Publishing.';
+  } finally { if (control) control.disabled = false; }
+}
+
+function convertRowsToBatchReels(rowsToConvert) {
+  const eligibleRows = rowsToConvert.filter(row => row?.id && row.resultRef && row.contentFormat !== 'reel');
+  const ineligibleRows = rowsToConvert.filter(row => !eligibleRows.includes(row));
+  if (!eligibleRows.length) {
+    calendarStatus.textContent = 'None of the selected posts has a generated image available for Batch Reels. Generate an image first.';
+    return;
+  }
+  const designs = eligibleRows.map(row => ({
+    id: row.id,
+    name: row.headline || row.id,
+    headline: row.headline || '',
+    resultRef: row.resultRef,
+    folderId: row.folderId || '',
+    thumbnail: row.thumbnail || '',
+    caption: row.publishing?.caption || ''
+  }));
+  try { localStorage.setItem('upplai-batch-reel-import:v1', JSON.stringify({ designs, createdAt: new Date().toISOString() })); } catch { /* the event still supports the current session */ }
+  document.dispatchEvent(new CustomEvent('batch-reel:import-designs', { detail: { designs } }));
+  document.dispatchEvent(new Event('navigate:reels'));
+  calendarStatus.textContent = `${eligibleRows.length} generated design${eligibleRows.length === 1 ? '' : 's'} added to Batch Reel Studio.${ineligibleRows.length ? ` ${ineligibleRows.length} skipped because no generated image is available.` : ''}`;
+}
 
 const reelCalendarInput = row => {
   const content = row.rawCopy || [row.headline, row.supportingCopy, row.cta].filter(Boolean).join('\n');
@@ -399,11 +436,13 @@ function renderBatchReview(batch) {
 
 async function prepareCalendarBatch(batch, { regenerate = false } = {}) {
   const adapters = {
+    resolveCaption: async (row, platform) => resolveCaption({ identity: captionSourceIdentity({ calendarId: row.id }), fingerprint: captionFingerprint(row), platform }),
     generateCaption: async (row, platform) => {
-      const response = await fetch('/api/ai/generate-caption', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'platform', platforms: [{ id: platform, service: platform }], sourceCaption: [row.headline, row.supportingCopy, row.cta].filter(Boolean).join('\n'), instruction: row.ai?.designPrompt || row.creativeDirection || '', controls: { tone: row.publishing?.tone || '', length: row.publishing?.captionLength || 'medium', hashtags: row.publishing?.hashtags || 'none' }, context: { headline: row.headline, supportingCopy: row.supportingCopy, cta: row.cta, objective: row.publishing?.objective || '' } }) });
+      const response = await fetch('/api/ai/generate-caption', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'platform', platforms: [{ id: platform, service: platform }], sourceCaption: '', instruction: row.ai?.designPrompt || row.creativeDirection || '', controls: { tone: row.publishing?.tone || '', length: row.publishing?.captionLength || 'medium', hashtags: row.publishing?.hashtags || 'none' }, context: { headline: row.headline, supportingCopy: row.supportingCopy, cta: row.cta, objective: row.publishing?.objective || '' } }) });
       const data = await response.json(); if (!response.ok) throw new Error(data.error?.message || 'Caption generation failed.');
       const text = data.platformCaptions?.[platform]?.[0]?.text; if (!text) throw new Error('Caption generation returned no usable caption.');
-      return { text };
+      saveCaption({ identity: captionSourceIdentity({ calendarId: row.id }), fingerprint: captionFingerprint(row), platform, text, source: 'batch-generated', approved: true });
+      return { text, source: 'batch-generated' };
     },
     prepareVariant: async (row, platform) => {
       const result = await resultFor(row); if (!result?.preview) throw new Error('Generate and save this post before preparing platform media.');
@@ -570,9 +609,9 @@ function menuItem(label, action) {
   item.setAttribute('role', 'menuitem');
   item.textContent = label;
 
-  item.addEventListener('click', () => {
+  item.addEventListener('click', event => {
     closeActionMenus();
-    action();
+    action(event);
   });
 
   return item;
@@ -730,16 +769,14 @@ function rowElement(row) {
     );
   }
 
+  if (canReview && row.contentFormat !== 'reel' && row.resultRef) {
+    items.append(menuItem('Smart Resize', () => openCalendarSmartResize(row).catch(error => { calendarStatus.textContent = error.message || 'Smart Resize could not open.'; })));
+    items.append(menuItem('Convert to Reels', () => convertRowsToBatchReels([row])));
+  }
+
   if (canReview && (row.contentFormat !== 'reel' || row.reelRenderRef)) {
     items.append(
-      menuItem('Send to Publish', () =>
-        document.dispatchEvent(
-          new CustomEvent(
-            'publishing:generated',
-            { detail: publishingCalendarResult(row) }
-          )
-        )
-      )
+      menuItem('Send to Publish', event => sendCalendarResultToPublishing(row, event.currentTarget))
     );
 
     if (row.contentFormat !== 'reel') items.append(menuItem('Download PNG', () => downloadRow(row)));
@@ -939,6 +976,20 @@ function openBulkEditor() {
 }
 
 document.getElementById('edit-selected-calendar').addEventListener('click', openBulkEditor);
+document.getElementById('convert-selected-to-reels')?.addEventListener('click', () => convertRowsToBatchReels(getSelectedRowsInOrderForCalendar()));
+document.getElementById('calendar-resize-selected')?.addEventListener('click', async () => {
+  const selected = getSelectedRowsInOrderForCalendar().filter(row => row.resultRef && row.contentFormat !== 'reel');
+  if (!selected.length) { calendarStatus.textContent = 'Select one or more generated image posts before resizing.'; return; }
+  try { await openCalendarBatchSmartResize(selected); } catch (error) { calendarStatus.textContent = error.message || 'Smart Resize could not open.'; }
+});
+document.getElementById('review-smart-resize')?.addEventListener('click', () => { const row = rows().find(value => value.id === reviewId); if (row) openCalendarSmartResize(row).catch(error => { reviewMessage.textContent = error.message || 'Smart Resize could not open.'; }); });
+document.getElementById('review-platform-variants')?.addEventListener('click', async () => {
+  const row = rows().find(value => value.id === reviewId); if (!row?.resultRef) return;
+  const variants = await listMediaVariants(row.resultRef); const panel = document.getElementById('calendar-review-variants') || document.createElement('section'); panel.id = 'calendar-review-variants'; panel.className = 'calendar-review-variants'; panel.replaceChildren();
+  panel.append(Object.assign(document.createElement('strong'), { textContent: `Platform variants (${variants.length})` }));
+  for (const variant of variants) { const line = document.createElement('div'); line.textContent = `${variant.preset || 'Custom'} · ${variant.transform?.target?.width || '?'} × ${variant.transform?.target?.height || '?'} · ${variant.adaptationMethod || 'native'} · ${variant.status || 'ready'}`; const approve = document.createElement('button'); approve.type = 'button'; approve.textContent = 'Approve'; approve.onclick = async () => { await saveMediaVariant(variant.id, { ...variant, blob: variant.blob, status: 'approved' }); line.append(' · approved'); approve.disabled = true; }; const reject = document.createElement('button'); reject.type = 'button'; reject.textContent = 'Reject'; reject.onclick = () => { line.append(' · rejected (master preserved)'); reject.disabled = true; }; line.append(' ', approve, ' ', reject); panel.append(line); }
+  if (!variants.length) panel.append(Object.assign(document.createElement('p'), { textContent: 'No prepared variants yet. Open Smart Resize to prepare one.' })); document.getElementById('calendar-review-message').after(panel);
+});
 document.getElementById('calendar-page-size')?.addEventListener('change', event => { calendarPageSize = Number(event.target.value) || 25; calendarPage = 1; render(); });
 document.getElementById('calendar-page-previous')?.addEventListener('click', () => { calendarPage = Math.max(1, calendarPage - 1); render(); });
 document.getElementById('calendar-page-next')?.addEventListener('click', () => { calendarPage += 1; render(); });
@@ -1079,6 +1130,30 @@ async function resultFor(row) {
   sessionResults.set(row.id, result);
 
   return result;
+}
+
+async function openCalendarSmartResize(row) {
+  const result = await resultFor(row); if (!result?.preview) throw new Error('The generated Calendar artwork is unavailable. Regenerate it before resizing.');
+  const blob = await previewPngBlob(result.preview.cloneNode(true));
+  let host = document.getElementById('calendar-smart-resize-host'); if (!host) { host = document.createElement('section'); host.id = 'calendar-smart-resize-host'; reviewPreview.after(host); }
+  await mountSmartAdaptationWorkspace(host, {
+    source: blob, sourceId: row.resultRef || `calendar-result:${row.id}`, sourceRevision: row.inputFingerprint || row.generatedAt || 'v1',
+    copy: { headline: row.headline, supportingCopy: row.supportingCopy, cta: row.cta, visualStyle: row.style || '', customDirection: row.ai?.direction || row.ai?.designPrompt || '' }, brand: activeBrandContext?.() || {},
+    onSendToPublishing: variants => document.dispatchEvent(new CustomEvent('smart-adaptation:publishing-ready', { detail: { variants, source: 'calendar', rowId: row.id } })),
+    onSendToReels: variants => document.dispatchEvent(new CustomEvent('smart-adaptation:reels-ready', { detail: { variants, source: 'calendar', rowId: row.id } }))
+  });
+}
+
+async function openCalendarBatchSmartResize(selectedRows) {
+  const items = [];
+  for (const row of selectedRows.filter(value => value.resultRef && value.contentFormat !== 'reel')) {
+    const result = await resultFor(row);
+    if (result?.preview) items.push({ blob: await previewPngBlob(result.preview.cloneNode(true)), sourceId: row.resultRef, sourceRevision: row.inputFingerprint || row.generatedAt || 'v1', name: row.headline, row });
+  }
+  if (!items.length) throw new Error('None of the selected posts has a generated image available.');
+  let host = document.getElementById('calendar-smart-resize-host');
+  if (!host) { host = document.createElement('section'); host.id = 'calendar-smart-resize-host'; reviewPreview.after(host); }
+  await mountSmartAdaptationBatchWorkspace(host, { items, onVariants: (item, variants) => document.dispatchEvent(new CustomEvent('smart-adaptation:batch-ready', { detail: { rowId: item.row.id, sourceId: item.sourceId, variants: [...variants.values()] } })) });
 }
 
 function clearReviewPreview() {
@@ -1665,20 +1740,17 @@ reviewRegenerate.addEventListener(
 
 document
   .getElementById('send-calendar-review')
-  .addEventListener('click', () => {
+  .addEventListener('click', async event => {
     const row = rows().find(
       item => item.id === reviewId
     );
 
-    if (row) {
-      document.dispatchEvent(
-        new CustomEvent(
-          'publishing:generated',
-          { detail: publishingCalendarResult(row) }
-        )
-      );
-    }
+    if (row) await sendCalendarResultToPublishing(row, event.currentTarget);
   });
+document.getElementById('convert-calendar-review-to-reels')?.addEventListener('click', () => {
+  const row = rows().find(item => item.id === reviewId);
+  if (row) convertRowsToBatchReels([row]);
+});
 
 document.addEventListener('reel:rendered', event => {
   const detail = event.detail || {};

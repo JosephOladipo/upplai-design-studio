@@ -1,0 +1,33 @@
+{
+  "saved_xlsx_sheets": [
+    "Model",
+    "Calendar",
+    "Daily operations",
+    "Performance",
+    "Experiments",
+    "Niches",
+    "Channels",
+    "Videos",
+    "Recent leads",
+    "Source checks"
+  ],
+  "saved_formula_errors": [],
+  "base_views_cached": 40000,
+  "calendar_rows": 34,
+  "daily_rows": 30,
+  "script_count": 10,
+  "video_identity_rows": 100,
+  "performance_snapshots": 102,
+  "production_hours": 84,
+  "shared_hours": 16,
+  "cash_production": 72,
+  "cash_shared": 48,
+  "native_artifact_renderer": "Attempted twice; process exited during Model render; no native preview produced",
+  "fallback_renderer": "Read saved OOXML cell geometry and styles with Pillow; approximate preview, not Excel application verification",
+  "layout_warnings": [
+    "Recent leads!D3: viewport text exceeds estimated cell height",
+    "Recent leads!D4: viewport text exceeds estimated cell height",
+    "Recent leads!D5: viewport text exceeds estimated cell height",
+    "Source checks!D3: viewport text exceeds estimated cell height"
+  ]
+}

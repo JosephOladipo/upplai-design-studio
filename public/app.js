@@ -7,7 +7,7 @@ import { brand, applyBrand } from '/src/brand.js';
 import { designStyles } from '/src/styles.js';
 import { loadState, saveState } from '/src/storage.js';
 import { applyTemplate, fitTemplate } from '/src/templates.js';
-import { downloadPng } from '/src/export.js';
+import { downloadPng, previewPngBlob } from '/src/export.js';
 import { calendarResultRef, saveCalendarAsset, loadCalendarAsset } from '/src/calendar-assets.js';
 import { loadCalendar, saveCalendar } from '/src/calendar.js';
 import { generateDesign, normalizeDesignInput } from '/src/design-controller.js';
@@ -16,6 +16,7 @@ import { showProcessing, hideProcessing } from '/src/processing.js';
 import { handoffToPublishing } from '/src/publishing-handoff.mjs';
 import { canvasDimensions, setCanvasDimensions } from '/src/design-format.js';
 import { setupDesignReformat } from '/src/design-reformat.js';
+import { mountSmartAdaptationWorkspace } from '/src/smart-adaptation-workspace.mjs';
 
 applyBrand();
 setupAIControls();
@@ -29,6 +30,9 @@ const warning = document.querySelector('#fit-warning');
 const download = document.querySelector('#download');
 const sendToPublish = document.querySelector('#send-to-publish');
 const createReelFromDesign = document.querySelector('#create-reel-from-design');
+const smartResizeDesign = document.createElement('button'); smartResizeDesign.type = 'button'; smartResizeDesign.id = 'create-smart-resize'; smartResizeDesign.textContent = 'Smart Resize'; smartResizeDesign.hidden = true;
+createReelFromDesign.after(smartResizeDesign);
+const smartResizeHost = document.createElement('section'); smartResizeHost.id = 'create-smart-resize-host'; smartResizeHost.hidden = true; frame.after(smartResizeHost);
 const generate = form.querySelector('button[type=submit]');
 const another = document.querySelector('#try-another');
 let shownComposition = null;
@@ -186,7 +190,7 @@ function openSharedEditor(options = {}) {
   if (renderedPreview?.cloneNode && renderedPreview !== preview) { const imported = cleanEditedPreview(renderedPreview); imported.id = 'preview'; preview.replaceWith(imported); preview = imported; }
   if (source !== 'create') { document.querySelector('#create-preview-panel').hidden = false; document.querySelector('#generator').closest('.controls').hidden = false; document.querySelector('#carousel-builder').hidden = true; document.querySelector('#multi-page-builder').hidden = true; }
   currentStyle = style || preview.dataset?.style || currentStyle || 'premium-editorial'; calendarEditorRowId = source === 'calendar-single' ? itemId : null; carouselEditorContext = carouselContext;
-  frame.hidden = false; warning.hidden = true; document.querySelector('#empty-preview').hidden = true; download.disabled = false; editDesign.hidden = false; sendToPublish.hidden = contentType !== 'single-image'; createReelFromDesign.hidden = contentType !== 'single-image'; sendToPublish.disabled = contentType !== 'single-image'; saveCalendarDesign.hidden = source !== 'calendar-single'; saveCarouselSlide.hidden = !carouselContext;
+  frame.hidden = false; warning.hidden = true; document.querySelector('#empty-preview').hidden = true; download.disabled = false; editDesign.hidden = false; sendToPublish.hidden = contentType !== 'single-image'; createReelFromDesign.hidden = contentType !== 'single-image'; smartResizeDesign.hidden = contentType !== 'single-image'; sendToPublish.disabled = contentType !== 'single-image'; saveCalendarDesign.hidden = source !== 'calendar-single'; saveCarouselSlide.hidden = !carouselContext;
   if (['builder','multi-page-builder'].includes(carouselContext?.source)) updateCarouselEditorActions(); else carouselEditorActions.hidden = true;
   preview.dataset.editSource = source; preview.dataset.contentType = contentType; preview.dataset.designMode = designMode; preview.dataset.itemId = itemId || ''; preview.dataset.resultRef = resultRef || ''; preview.dataset.returnDestination = returnDestination;
   if (source !== 'create') designReformat?.reset();
@@ -748,6 +752,7 @@ async function renderDesign(value) {
     sendToPublish.hidden = !fits;
     sendToPublish.disabled = !fits;
     createReelFromDesign.hidden = !fits;
+    smartResizeDesign.hidden = !fits;
 
     currentStyle =
       fits
@@ -1070,6 +1075,7 @@ document.addEventListener('calendar:carousel-slide-edit', event => {
   editDesign.hidden = false;
   sendToPublish.hidden = true;
   createReelFromDesign.hidden = true;
+  smartResizeDesign.hidden = true;
   saveCalendarDesign.hidden = true;
   saveCarouselSlide.hidden = false;
   scalePreview();
@@ -1108,6 +1114,7 @@ document.addEventListener('carousel:builder-slide-edit', event => {
   editDesign.hidden = false;
   sendToPublish.hidden = true;
   createReelFromDesign.hidden = true;
+    smartResizeDesign.hidden = true;
   saveCalendarDesign.hidden = true;
   saveCarouselSlide.hidden = false;
   saveCarouselSlide.textContent = 'Save Changes';
@@ -1361,6 +1368,21 @@ createReelFromDesign.addEventListener('click', async () => {
   } finally {
     createReelFromDesign.disabled = false;
   }
+});
+
+smartResizeDesign.addEventListener('click', async () => {
+  if (!preview?.cloneNode || !currentStyle || download.disabled) return;
+  smartResizeDesign.disabled = true;
+  try {
+    const value = state(); const clean = cleanEditedPreview(preview); setCanvasDimensions(clean, canvasDimensions(preview)); const source = await previewPngBlob(clean);
+    await mountSmartAdaptationWorkspace(smartResizeHost, {
+      source, sourceId: preview.dataset.resultRef || preview.dataset.itemId || `create:${currentStyle}`, sourceRevision: preview.dataset.generationContext || String(Date.now()),
+      copy: { headline: value.headline, supportingCopy: value.supportingCopy, cta: value.cta, visualStyle: currentStyle, customDirection: value.customDirection || '' }, brand,
+      onSendToPublishing: values => { document.dispatchEvent(new CustomEvent('smart-adaptation:publishing-ready', { detail: { variants: values, source: 'create' } })); status.textContent = `${Object.keys(values).length} approved variants are ready for Publishing.`; },
+      onSendToReels: values => { document.dispatchEvent(new CustomEvent('smart-adaptation:reels-ready', { detail: { variants: values, source: 'create' } })); status.textContent = `${Object.keys(values).length} approved vertical variants are ready for Reels.`; }
+    });
+  } catch (error) { status.textContent = error.message || 'Smart Resize could not open.'; }
+  finally { smartResizeDesign.disabled = false; }
 });
 
 designReformat = setupDesignReformat({

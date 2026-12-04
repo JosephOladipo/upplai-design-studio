@@ -53,6 +53,20 @@ export async function imageDimensions(blob) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+export async function analyzeImageBackground(blob, target = null) {
+  const dimensions = await imageDimensions(blob), url = URL.createObjectURL(blob);
+  try {
+    const image = new Image(); image.src = url; await image.decode();
+    const size = 32, canvas = document.createElement('canvas'); canvas.width = canvas.height = size; const context = canvas.getContext('2d'); context.drawImage(image, 0, 0, size, size);
+    const pixels = context.getImageData(0, 0, size, size).data; let r = 0, g = 0, b = 0, count = 0, variation = 0;
+    for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) if (x < 3 || y < 3 || x > size - 4 || y > size - 4) { const index = (y * size + x) * 4; r += pixels[index]; g += pixels[index + 1]; b += pixels[index + 2]; count += 1; }
+    const average = [r / count, g / count, b / count];
+    for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) if (x < 3 || y < 3 || x > size - 4 || y > size - 4) { const index = (y * size + x) * 4; variation += Math.abs(pixels[index] - average[0]) + Math.abs(pixels[index + 1] - average[1]) + Math.abs(pixels[index + 2] - average[2]); }
+    const brightness = average.reduce((total, value) => total + value, 0) / 3;
+    return { width: dimensions.width, height: dimensions.height, brightness, edgeVariance: variation / (count * 765), dominantColor: `rgb(${average.map(value => Math.round(value)).join(' ')})`, sourceMatchesTarget: Boolean(target && dimensions.width === target.width && dimensions.height === target.height), photographic: variation / (count * 765) > .18 };
+  } finally { URL.revokeObjectURL(url); }
+}
+
 export async function renderResizedImage(blob, transform, { type = 'image/png', quality } = {}) {
   const source = await imageDimensions(blob);
   const value = normalizeResizeTransform(transform, source, transform.target);
@@ -61,11 +75,30 @@ export async function renderResizedImage(blob, transform, { type = 'image/png', 
     const image = new Image(); image.src = url; await image.decode();
     const canvas = document.createElement('canvas'); canvas.width = value.target.width; canvas.height = value.target.height;
     const context = canvas.getContext('2d'); if (!context) throw new Error('Canvas image export is unavailable in this browser.');
+    const background = transform.background || { mode: 'transparent' };
+    await paintBackground(context, canvas, image, background);
     const placement = resizePlacement(value);
     context.drawImage(image, placement.x, placement.y, placement.width, placement.height);
     const output = await new Promise((resolve, reject) => canvas.toBlob(result => result ? resolve(result) : reject(new Error('Resized image encoding failed.')), type, quality));
     return assertImageDimensions(output, value.target);
   } finally { URL.revokeObjectURL(url); }
+}
+
+async function paintBackground(context, canvas, image, background) {
+  const mode = background.mode || 'transparent';
+  if (mode === 'transparent' || mode === 'none') return;
+  if (mode === 'white') { context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height); return; }
+  const color = background.color || background.brandColor || sampleEdgeColor(image);
+  if (mode === 'gradient') { const gradient = context.createLinearGradient(0, 0, canvas.width, canvas.height); gradient.addColorStop(0, color); gradient.addColorStop(1, background.gradientTo || '#101d30'); context.fillStyle = gradient; context.fillRect(0, 0, canvas.width, canvas.height); return; }
+  if (mode === 'blur') {
+    context.save(); context.filter = 'blur(28px)'; const scale = Math.max(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight) * 1.15; const w = image.naturalWidth * scale, h = image.naturalHeight * scale; context.drawImage(image, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h); context.restore(); return;
+  }
+  context.fillStyle = color; context.fillRect(0, 0, canvas.width, canvas.height);
+}
+
+function sampleEdgeColor(image) {
+  const size = 12, canvas = document.createElement('canvas'); canvas.width = canvas.height = size; const context = canvas.getContext('2d');
+  try { context.drawImage(image, 0, 0, size, size); const pixels = context.getImageData(0, 0, size, size).data; let r = 0, g = 0, b = 0, count = 0; for (let i = 0; i < pixels.length; i += 4) { r += pixels[i]; g += pixels[i + 1]; b += pixels[i + 2]; count++; } return `rgb(${Math.round(r / count)} ${Math.round(g / count)} ${Math.round(b / count)})`; } catch { return '#101d30'; }
 }
 
 // A canvas sized in CSS can look correct while a cached or substituted Blob is

@@ -21,4 +21,10 @@ test('editing a Calendar row scrolls and focuses the existing editor, then resto
   assert.match(calendar, /manualForm\.scrollIntoView/);
   assert.match(calendar, /manual-headline'\)\.focus/);
   assert.match(calendar, /returnToCalendarPosition/);
+  assert.match(calendar, /setManualControlAvailability\('manual-headline', true\)/);
+  assert.match(calendar, /control\.disabled = !available/);
+  assert.match(calendar, /normalizeManualNumber\('manual-slide-count', 2, 10, 5\)/);
+  assert.match(calendar, /normalizeManualNumber\('manual-page-count', 2, 10, 2\)/);
+  assert.match(calendar, /platform: document\.getElementById\('manual-platform'\)\.value/);
+  assert.match(calendar, /if \(row\) openManualForm\(row\)/);
 });

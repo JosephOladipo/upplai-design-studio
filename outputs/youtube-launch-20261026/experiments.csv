@@ -1,0 +1,9 @@
+﻿experiment_id,planned_videos,hypothesis,primary_metric,comparison_rule,confounds,next_action,observed_result,decision
+E01,S01–S07,Object-led vs abstract question,72h engaged views,Five comparable Shorts per condition; exploratory,Topic and publish day confounded,Repeat two original topics only after coherent signal,,Pending actual data
+E02,"S02,S13,S27",Prediction before explanation,72h viewed rate + retention,Compare with same-length direct question,Small sample; subject difference,Use a new episode rather than duplicate upload,,Pending actual data
+E03,"S03,S04,S11",Follow one moving signal,72h average percentage viewed,Same 40–60s length band,Topic familiarity differs,Keep causal continuity if audience understands it,,Pending actual data
+E04,"S08,S09,S14",Own demonstration vs diagram,72h engaged views per production hour,Separate format and factual review,Demonstration subject differs,Prefer sustainable format with sufficient viewer response,,Pending actual data
+E05,L01–L04,Related Short to deeper explanation,Owner traffic from related-video pathway,Track actual source and watch quality,No assumed conversion rate,Expand only if viewers use and watch the path,,Pending actual data
+E06,All Shorts,18:00 vs 20:00 WAT,72h engaged views,Exploratory; no causal timing claim,"Topic, weekday, geography and DST",Use consistent time if no interpretable difference,,Pending actual data
+E07,Week 3 vs week 4,Simpler diagrams reduce confusion,Retention drop at explanatory transition,Match complexity and duration,Skill improves over time,Preserve labels and hold time if helpful,,Pending actual data
+E08,L02 or later,Object cutaway thumbnail,Eligible impressions CTR + AVD,Use native test if offered; otherwise observational,Traffic source and timing,Do not optimize clicks at the expense of satisfaction,,Pending actual data

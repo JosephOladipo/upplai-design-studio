@@ -31,7 +31,7 @@ async function verifyVideo(blob, expectedDuration, expectedSize = renderSize) {
       video.preload = 'metadata'; video.src = url;
     });
     if (video.videoWidth !== expectedSize.width || video.videoHeight !== expectedSize.height || !Number.isFinite(video.duration) || Math.abs(video.duration - expectedDuration) > .35) {
-      throw new Error('MP4 dimensions or duration did not match the Reel. Keep this tab visible and try again.');
+      throw new Error(`MP4 validation failed: expected ${expectedSize.width}×${expectedSize.height} for ${expectedDuration.toFixed(3)}s; got ${video.videoWidth}×${video.videoHeight} for ${Number(video.duration).toFixed(3)}s; ${blob.size} bytes; MIME ${blob.type || 'unknown'}; visibility ${document.visibilityState}. Keep this tab visible and try again.`);
     }
     return { width: video.videoWidth, height: video.videoHeight, duration: video.duration };
   } finally { video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
@@ -85,7 +85,14 @@ export async function renderReel(project, { onState = () => {}, signal } = {}) {
       recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/mp4' }));
     });
     // Audio and frames share the same wall clock; transitions occupy scene time.
-    recorder.start(1000); clock.play(); media.sync(clock.read(), true);
+    // Prime the capture track before the clock starts.  Edge may otherwise
+    // emit an empty first segment when sequential recordings begin quickly.
+    recorder.start();
+    const videoTrack = stream.getVideoTracks()[0];
+    const capture = typeof videoTrack?.requestFrame === 'function' ? videoTrack : null;
+    capture?.requestFrame();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    clock.play(); media.sync(clock.read(), true);
     let lastFrame = performance.now(), lastSecond = -1;
     const abort = () => rejectRecording(new Error('Render cancelled because the project changed.'));
     signal?.addEventListener('abort', abort, { once: true });
@@ -100,14 +107,20 @@ export async function renderReel(project, { onState = () => {}, signal } = {}) {
           lastFrame = now;
           const position = clock.read(); media.sync(position, !position.ended);
           if (media.failures.length) throw new Error('A media track could not play during rendering. Try previewing the media first.');
-          paint(snapshot, position, media.media);
+          paint(snapshot, position, media.media); capture?.requestFrame();
           const second = Math.floor(position.time);
           if (second !== lastSecond) { lastSecond = second; onState('Rendering scenes', position); }
-          if (position.ended) { media.pause(); recorder.stop(); } else frame = requestAnimationFrame(tick);
+          if (position.ended) {
+            media.pause(); capture?.requestFrame();
+            // Give the encoder one paint cycle to consume the final frame, then
+            // explicitly flush its last chunk before stopping.
+            requestAnimationFrame(() => { if (recorder.state === 'recording') { recorder.requestData(); recorder.stop(); } });
+          } else frame = requestAnimationFrame(tick);
         } catch (error) { rejectRecording(error); }
       };
       frame = requestAnimationFrame(tick);
       const blob = await finished;
+      if (!blob.size) throw new Error(`MP4 recorder produced no data: state ${recorder.state}; chunks ${chunks.length}; audio ${media.audio.mode}; visibility ${document.visibilityState}.`);
       onState('Finalizing'); interrupted();
       const metadata = await verifyVideo(blob, total, dimensions); interrupted();
       if (expectsAudio) await assertMp4Audio(blob);

@@ -172,6 +172,7 @@ function hash(value) {
 export function fingerprint(row) {
   return hash(JSON.stringify({
     headline: row.headline,
+    platform: row.platform,
     supportingCopy: row.supportingCopy,
     cta: row.cta,
     style: row.style,
@@ -385,7 +386,7 @@ export function createManualRow(input, rows = []) {
   const contentFormat = normalizeContentFormat(input.contentFormat);
   const order = nextRowOrder(rows);
   const row = { id: `calendar-manual-${hash(`${Date.now()}|${order}|${headline}`)}`, order, date, headline,
-    supportingCopy: display(input.supportingCopy), cta: display(input.cta), style, contentFormat, carousel: contentFormat === 'carousel' ? normalizeCarousel(input.carousel || createCarouselDraft()) : null, multiPage: contentFormat === 'multi-page' ? normalizeMultiPage(input.multiPage || createMultiPageDraft(input.pageCount || 2)) : null, rawCopy: display(input.rawCopy), creativeDirection: display(input.creativeDirection), textMode: display(input.textMode), slideCount: Number(input.slideCount) || 0, pageCount: Number(input.pageCount) || 0, reelDuration: Number(input.reelDuration) || 0, audioMode: display(input.audioMode), referenceUsage: display(input.referenceUsage),
+    supportingCopy: display(input.supportingCopy), cta: display(input.cta), platform: display(input.platform), style, contentFormat, carousel: contentFormat === 'carousel' ? normalizeCarousel(input.carousel || createCarouselDraft()) : null, multiPage: contentFormat === 'multi-page' ? normalizeMultiPage(input.multiPage || createMultiPageDraft(input.pageCount || 2)) : null, rawCopy: display(input.rawCopy), creativeDirection: display(input.creativeDirection), textMode: display(input.textMode), slideCount: Number(input.slideCount) || 0, pageCount: Number(input.pageCount) || 0, reelDuration: Number(input.reelDuration) || 0, audioMode: display(input.audioMode), referenceUsage: display(input.referenceUsage),
     logoVisibility: ['default','visible','hidden'].includes(input.logoVisibility) ? input.logoVisibility : 'default', logoPlacement: ['auto','top-left','top-center','top-right','bottom-left','bottom-center','bottom-right'].includes(input.logoPlacement) ? input.logoPlacement : 'auto',
     ai: { visualStyle: visualStyle.value, subjectType: subjectType.value, composition: composition.value, direction: display(input.direction), quality: quality.value, renderMode: input.renderMode === 'full-ai-artwork' ? 'full-ai-artwork' : 'visual-native-text', designPrompt: instructionText(input.designPrompt ?? '') },
     status: 'ready', generatedAt: null, error: null, resultRef: null };

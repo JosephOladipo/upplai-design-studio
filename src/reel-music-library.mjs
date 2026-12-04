@@ -51,7 +51,7 @@ export function createAudioLibrary({ list, write, load, inspect = inspectAudioFi
   const catalog = async () => (await list()).filter(track => !track.deletedAt);
   const get = async id => { const track = (await catalog()).find(track => track.id === id); if (!track) throw new Error('Audio is no longer in the library. Choose another track.'); return track; };
   return {
-    async list(query = '', category = '') { return (await catalog()).filter(track => (!category || track.category === category) && `${track.title} ${track.filename} ${track.category}`.toLowerCase().includes(query.toLowerCase())).sort((a,b) => b.createdAt.localeCompare(a.createdAt)); },
+    async list(query = '', category = '') { return (await catalog()).filter(track => (!category || track.category === category) && `${track.title} ${track.filename} ${track.category}`.toLowerCase().includes(query.toLowerCase())).sort((a,b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))); },
     async upload(file, category = audioLibraryCategories[0]) {
       validateAudioFile(file);
       const details = await inspect(file), token = uuid();
