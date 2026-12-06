@@ -39,6 +39,9 @@ let shownComposition = null;
 let aiDesign = null;
 let aiVersions = [];
 let aiCurrentVersionId = null;
+const AI_SESSION_KEY = 'upplai-design-studio:creative-session:v1';
+function persistAIVersions() { try { localStorage.setItem(AI_SESSION_KEY, JSON.stringify({ versions: aiVersions.slice(-8), currentId: aiCurrentVersionId })); } catch { status.textContent = 'Creative session could not be persisted; current versions remain available until refresh.'; } }
+function restoreAIVersions() { try { const value = JSON.parse(localStorage.getItem(AI_SESSION_KEY) || '{}'); if (Array.isArray(value.versions)) { aiVersions = value.versions.filter(version => version?.id && version?.design?.image); aiCurrentVersionId = value.currentId || aiVersions.at(-1)?.id || null; } } catch { /* invalid legacy session is ignored */ } }
 let aiBusy = false;
 let designReformat = null;
 let aiConfiguration = null;
@@ -307,6 +310,7 @@ form.elements.freeVariation.add(new Option('Auto', 'auto'));
 for (const item of freeCompositions) form.elements.freeVariation.add(new Option(item.name, item.id));
 
 const saved = loadState();
+restoreAIVersions();
 saved.value = migrateTypography(saved.value);
 
 for (const [key, fallback] of Object.entries(defaults)) {
@@ -862,6 +866,10 @@ saveCalendarDesign.addEventListener('click', async () => {
       style: currentStyle
     };
 
+    // Keep a reload-safe raster alongside the editable markup. A generated
+    // design may include object URLs which are invalid after the browser closes.
+    result.fallbackBlob = await previewPngBlob(result.preview.cloneNode(true)).catch(() => null);
+
     await saveCalendarAsset(resultRef, result);
 
     const nextRows = calendar.rows.map(item =>
@@ -1175,11 +1183,13 @@ function updateAIVersionHistory() {
     aiGenerationHistory.append(button);
   });
 }
+function showSubmittedImagePrompt(value) { const panel = document.querySelector('#ai-submitted-prompt'); if (!panel || !value) return; panel.hidden = false; panel.querySelector('pre').textContent = value; }
 
 function recordAIVersion(design, { kind, instruction = '' }) {
   const version = { id: crypto.randomUUID(), number: aiVersions.length + 1, kind, instruction, createdAt: new Date().toISOString(), design };
   aiVersions.push(version);
   aiCurrentVersionId = version.id;
+  persistAIVersions();
   updateAIVersionHistory();
 }
 
@@ -1188,6 +1198,7 @@ async function restoreAIVersion(id) {
   if (!version || aiBusy) return;
   aiDesign = version.design;
   aiCurrentVersionId = version.id;
+  persistAIVersions();
   await renderPreview();
   updateAIVersionHistory();
   status.textContent = `Restored V${version.number}.`;
@@ -1218,6 +1229,7 @@ async function refineCurrentAI() {
     const result = await aiImageRequest('refine-visual', data);
     requireSameBrand(brandStamp);
     const visual = await prepareAIImage(result);
+    showSubmittedImagePrompt(result.submittedImagePrompt);
     aiDesign = { ...previous, plan: planned.plan, planId: planned.planId, instructionKey, mockMode: result.mockMode, ...visual };
     recordAIVersion(aiDesign, { kind: 'Refined', instruction: aiRefinementInstruction.value.trim() });
     if (preview.dataset.canvasWidth && !previous.fullArtwork) {
@@ -1259,6 +1271,7 @@ async function generateAI(regenerateOnly = false) {
     requireSameBrand(brandStamp);
     status.textContent = 'Composing design…';
     const visual = await prepareAIImage(result);
+    showSubmittedImagePrompt(result.submittedImagePrompt);
     aiDesign = { plan: planned.plan, planId: planned.planId, instructionKey: instructionKeyFor(value), mockMode: result.mockMode, ...visual };
     if (!previous) aiVersions = [];
     recordAIVersion(aiDesign, { kind: previous ? 'Alternative' : 'Original' });

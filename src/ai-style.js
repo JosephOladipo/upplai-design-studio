@@ -128,8 +128,9 @@ export function setupAIControls() {
   panel.append(promptLibrary);  const iteration = document.createElement('section');
   iteration.id = 'ai-iteration';
   iteration.hidden = true;
-  iteration.innerHTML = `<details id="ai-generation-info"><summary>Generation Info</summary><p id="ai-generation-info-content"></p></details><label for="ai-refinement-instruction">Refine this design</label><textarea id="ai-refinement-instruction" rows="3" maxlength="1200" placeholder="Describe the visual change you want..."></textarea><div class="ai-prompt-actions"><button id="ai-refine-current" type="button">Refine Current</button><button id="ai-try-another-version" type="button">Try Another Version</button></div><div id="ai-generation-history" aria-live="polite"></div>`;
+  iteration.innerHTML = `<details id="ai-generation-info"><summary>Generation Info</summary><p id="ai-generation-info-content"></p></details><details id="ai-submitted-prompt" hidden><summary>Submitted image prompt</summary><pre></pre><button type="button" id="ai-copy-submitted-prompt">Copy prompt</button></details><label for="ai-refinement-instruction">Refine this design</label><textarea id="ai-refinement-instruction" rows="3" maxlength="1200" placeholder="Describe the visual change you want..."></textarea><div class="ai-prompt-actions"><button id="ai-refine-current" type="button">Refine Current</button><button id="ai-try-another-version" type="button">Try Another Version</button></div><div id="ai-generation-history" aria-live="polite"></div>`;
   panel.append(iteration);
+  iteration.querySelector('#ai-copy-submitted-prompt').onclick = async () => { const value = iteration.querySelector('#ai-submitted-prompt pre').textContent; try { await navigator.clipboard.writeText(value); } catch { /* clipboard may be blocked */ } };
   const prompt = promptLibrary.querySelector('#aiDesignPrompt'); const saved = promptLibrary.querySelector('#aiSavedPrompt'); setupInstructionEditor(prompt);
   const refreshPrompts = () => { const selected = saved.value; saved.replaceChildren(new Option('Select saved prompt...', '')); loadSavedDesignPrompts().forEach(item => saved.add(new Option(item.name, item.id))); saved.value = selected; };
   refreshPrompts();
@@ -353,6 +354,7 @@ export function activeBrandContext() {
 }
 
 export function directorInput(value) {
+  const brandingMode = document.querySelector('#generator')?.dataset.aiDesignerBrandingMode || 'brand-kit';
   const custom =
     value.aiSubject === 'custom';
   const manualPrompt = instructionText(value.aiDesignPrompt || '');
@@ -361,7 +363,9 @@ export function directorInput(value) {
     headline: value.headline,
     supportingCopy: value.supportingCopy,
     cta: value.cta,
-    brandContext: activeBrandContext(),
+    brandingMode,
+    palette: (document.querySelector('#generator')?.dataset.aiDesignerPalette || '').split(',').map(value => value.trim()).filter(Boolean),
+    brandContext: brandingMode === 'prompt-only' ? null : activeBrandContext(),
 
     visualStyle:
       value.aiVisualStyle,

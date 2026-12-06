@@ -22,7 +22,9 @@ export function normalizeAiDesignerInput(value = {}) {
   return {
     rawCopy,
     designPrompt: instructionText(value.designPrompt ?? ''),
-    brandContext: value.brandContext ? normalizeBrandContext(value.brandContext) : null,
+    brandingMode: enumValue(value.brandingMode, ['prompt-only', 'brand-guided', 'strict-palette', 'brand-kit'], 'prompt-only'),
+    brandContext: value.brandingMode === 'prompt-only' ? null : (value.brandContext ? normalizeBrandContext(value.brandContext) : null),
+    palette: Array.isArray(value.palette) ? value.palette.filter(color => /^#[0-9a-f]{6}$/i.test(color)).slice(0, 6) : [],
     creativeDirection: text(value.creativeDirection, 1200),
     format: enumValue(value.format, aiDesignerFormats, 'auto'),
     textMode: enumValue(value.textMode, aiDesignerTextModes, 'auto'),
@@ -80,10 +82,11 @@ export function normalizeAiDesignerPlan(value, input) {
 
 export async function planAiDesigner({ config, input, client }) {
   const normalized = normalizeAiDesignerInput(input);
-  const originals = { designPrompt: normalized.designPrompt, brandContext: normalized.brandContext };
+  const originals = { designPrompt: normalized.designPrompt, brandContext: normalized.brandContext, brandingMode: normalized.brandingMode, palette: normalized.palette };
   if (config.mockMode) return { ...mockPlan(normalized), ...originals };
   if (!client) { const { default: OpenAI } = await import('openai'); client = new OpenAI({ apiKey: config.apiKey, maxRetries: 0, timeout: config.timeout }); }
-  const request = { model: config.designModel, store: false, max_output_tokens: 3200, instructions: `Return JSON only with format, recommendedFormat, textMode, recommendedTextMode, fontStyle, tone, headline, subheadline, body, cta, designIntent, layoutDirection, visualDirection, formatReason, fitStrategy, compressionLevel, and slides. Preserve supplied meaning and do not invent facts. Raw copy may be long: plan and compress it before output. For explicit single_image, create a concise hook (max 100 chars), support copy (max 260 chars) and CTA; only recommend another format when readability cannot be preserved. For auto, choose carousel for lists/teaching and multi_page for dense long content. Choose native text for significant copy; choose full_ai only for short copy. Reference intent is metadata only and cannot override brand rules. ${artworkInstructions(normalized.brandContext, normalized.designPrompt || normalized.creativeDirection)}`, input: JSON.stringify(normalized) };
+  const brandInstruction = normalized.brandingMode === 'prompt-only' ? 'PROMPT ONLY MODE: do not apply brand-kit instructions, automatic creative restrictions, or corrective regeneration.' : artworkInstructions(normalized.brandContext, normalized.designPrompt || normalized.creativeDirection);
+  const request = { model: config.designModel, store: false, max_output_tokens: 3200, instructions: `Return JSON only with format, recommendedFormat, textMode, recommendedTextMode, fontStyle, tone, headline, subheadline, body, cta, designIntent, layoutDirection, visualDirection, formatReason, fitStrategy, compressionLevel, and slides. Preserve supplied meaning and do not invent facts. Raw copy may be long: plan and compress it before output. ${brandInstruction}`, input: JSON.stringify(normalized) };
   assertPlanningCapacity(request, config);
   const response = await client.responses.create(request);
   let parsed; try { parsed = JSON.parse(response.output_text || ''); } catch { throw new Error('AI Designer returned malformed structured content.'); }

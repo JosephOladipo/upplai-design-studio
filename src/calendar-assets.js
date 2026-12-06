@@ -33,7 +33,10 @@ export async function saveCalendarAsset(resultRef, result) {
   const multi = result?.type === 'carousel' || result?.type === 'multi-page';
   if (!multi && !result?.preview?.outerHTML) throw new Error('Generated preview is unavailable for review storage.');
   if (multi && !Array.isArray(result.slides)) throw new Error('Generated multi-page result is unavailable for review storage.');
-  const asset = multi ? { id: resultRef, type: result.type, width: result.width, height: result.height, style: result.style || '', slides: result.slides.map(slide => ({ slideId: slide.slideId, order: slide.order, type: slide.type, html: slide.preview?.outerHTML || '' })), updatedAt: new Date().toISOString() } : { id: resultRef, type: 'single-image', html: result.preview.outerHTML, style: result.style || '', updatedAt: new Date().toISOString() };
+  // The editable DOM is the canonical source, but a serialized DOM can contain
+  // short-lived blob URLs. Keep a rendered PNG beside it so previously created
+  // designs remain reviewable after a reload.
+  const asset = multi ? { id: resultRef, type: result.type, width: result.width, height: result.height, style: result.style || '', slides: result.slides.map(slide => ({ slideId: slide.slideId, order: slide.order, type: slide.type, html: slide.preview?.outerHTML || '', fallbackBlob: slide.fallbackBlob instanceof Blob ? slide.fallbackBlob : null, width: slide.width, height: slide.height })), updatedAt: new Date().toISOString() } : { id: resultRef, type: 'single-image', html: result.preview.outerHTML, fallbackBlob: result.fallbackBlob instanceof Blob ? result.fallbackBlob : null, width: Number(result.preview.dataset?.canvasWidth) || 1080, height: Number(result.preview.dataset?.canvasHeight) || 1350, style: result.style || '', updatedAt: new Date().toISOString() };
   if (multi && asset.slides.some(slide => !slide.html)) throw new Error('Generated page is unavailable for review storage.');
   await transact('readwrite', store => store.put(asset));
   return asset.id;

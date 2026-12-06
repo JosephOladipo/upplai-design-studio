@@ -31,3 +31,16 @@ test('saving Calendar edits persists the cleaned preview under the existing resu
   assert.match(calendar, /sessionResults\.set\(id/);
   assert.match(calendar, /openReview\(row\)/);
 });
+
+test('Calendar persistence keeps a rendered fallback for designs that cannot restore serialized media URLs', async () => {
+  const [assets, calendar, app] = await Promise.all([
+    source('../src/calendar-assets.js'),
+    source('../public/calendar-table.js'),
+    source('../public/app.js')
+  ]);
+
+  assert.match(assets, /fallbackBlob: result\.fallbackBlob instanceof Blob/);
+  assert.match(calendar, /fallbackBlob: await previewPngBlob\(result\.preview\.cloneNode\(true\)\)/);
+  assert.match(calendar, /asset\.fallbackBlob instanceof Blob/);
+  assert.match(app, /result\.fallbackBlob = await previewPngBlob/);
+});

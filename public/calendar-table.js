@@ -12,6 +12,7 @@ import { downloadPng, previewPngBlob } from '/src/export.js';
 import { showProcessing, hideProcessing } from '/src/processing.js';
 import { loadContentLibrary, createFolder, renameFolder, deleteFolder, assignFolder, setArchived, groupContentRows } from '/src/content-library.js';
 import { visualStyles, subjectTypes, compositions } from '/src/ai-plan.mjs';
+import { compileCalendarPrompts, loadCalendarPrompt, saveCalendarPrompt } from '/src/calendar-prompt-studio.js';
 import { createBatch, saveBatch, loadBatches, batchSummary, prepareBatch, publishReadyBatch, calendarSchedule } from '/src/batch-production.mjs?v=calendar-recovery-1';
 import { platformFitRecommendations, imageDimensions, initialResizeTransform, renderResizedImage } from '/src/media-resize.mjs';
 import { formatPresets } from '/src/design-format.js';
@@ -742,6 +743,7 @@ function rowElement(row) {
       )
     )
   );
+  items.append(menuItem('Design Prompt', () => openCalendarPromptStudio(row)));
   const folderSelect = document.createElement('select'); folderSelect.add(new Option('Unfiled', '')); loadContentLibrary().folders.forEach(folder => folderSelect.add(new Option(folder.name, folder.id))); folderSelect.value = row.folderId || ''; folderSelect.onchange = () => { saveCalendar(assignFolder(rows(), row.id, folderSelect.value)); render(); }; items.append(folderSelect);
   items.append(menuItem(row.archived ? 'Restore' : 'Archive', () => { saveCalendar(setArchived(rows(), row.id, !row.archived)); render(); }));
 
@@ -1086,7 +1088,29 @@ function reviewFilename(row) {
   return `upplai-${row.date}-${slug}.png`;
 }
 
+function openCalendarPromptStudio(row) {
+  const old = document.getElementById('calendar-prompt-studio'); if (old) old.remove();
+  const values = loadCalendarPrompt(row), dialog = document.createElement('dialog'); dialog.id = 'calendar-prompt-studio'; dialog.className = 'calendar-prompt-studio';
+  dialog.innerHTML = '<form method="dialog"><header><strong>Design Prompt</strong><button value="cancel" aria-label="Close">×</button></header><label>Creative Prompt<textarea rows="7"></textarea></label><details><summary>Production Prompt</summary><pre></pre></details><label>Last Used Prompt<textarea rows="3" readonly></textarea></label><footer><button type="button" data-action="copy">Copy</button><button type="button" data-action="save">Save</button><button type="button" data-action="open">Open in AI Designer</button></footer><p class="hint" role="status"></p></form>';
+  const prompt = dialog.querySelector('textarea'), lastUsed = dialog.querySelectorAll('textarea')[1], status = dialog.querySelector('[role=status]'); prompt.value = values.prompt; dialog.querySelector('pre').textContent = compileCalendarPrompts(row).production; lastUsed.value = values.lastUsed;
+  dialog.querySelector('[data-action=copy]').onclick = async () => { try { await navigator.clipboard.writeText(prompt.value); } catch { prompt.select(); document.execCommand('copy'); } status.textContent = 'Prompt copied locally.'; };
+  dialog.querySelector('[data-action=save]').onclick = () => { const saved = saveCalendarPrompt(row, prompt.value, 'saved'); lastUsed.value = saved.lastUsed; status.textContent = 'Saved for this Calendar post.'; };
+  dialog.querySelector('[data-action=open]').onclick = () => { const saved = saveCalendarPrompt(row, prompt.value, 'opened-in-ai-designer'); document.dispatchEvent(new CustomEvent('calendar:open-ai-designer-prompt', { detail: { row, prompt: saved.prompt } })); dialog.close(); };
+  document.body.append(dialog); dialog.showModal();
+}
+
 function previewFromAsset(asset) {
+  // Prefer the durable rendered fallback after a reload. It avoids restoring a
+  // dead blob: URL embedded in legacy serialized markup.
+  if (asset.fallbackBlob instanceof Blob && asset.fallbackBlob.size) {
+    const image = new Image();
+    image.src = URL.createObjectURL(asset.fallbackBlob);
+    image.alt = 'Saved Calendar design';
+    image.dataset.canvasWidth = String(asset.width || 1080);
+    image.dataset.canvasHeight = String(asset.height || 1350);
+    image.style.cssText = `width:${asset.width || 1080}px;height:${asset.height || 1350}px;object-fit:cover;display:block;`;
+    return image;
+  }
   const template =
     document.createElement('template');
 
@@ -1101,7 +1125,7 @@ function carouselFromAsset(asset) {
     style: asset.style,
     slides: (asset.slides || []).map(slide => ({
       ...slide,
-      preview: previewFromAsset({ html: slide.html })
+      preview: previewFromAsset(slide)
     })).filter(slide => slide.preview)
   };
 }
@@ -1383,9 +1407,23 @@ async function persistResult(row, result) {
     calendarResultRef(row.id);
 
   try {
+    const durableResult = ['carousel', 'multi-page'].includes(result?.type)
+      ? {
+          ...result,
+          slides: await Promise.all(result.slides.map(async slide => ({
+            ...slide,
+            fallbackBlob: await previewPngBlob(slide.preview.cloneNode(true)).catch(() => null),
+            width: Number(slide.preview.dataset?.canvasWidth) || result.width || 1080,
+            height: Number(slide.preview.dataset?.canvasHeight) || result.height || 1350
+          })))
+        }
+      : {
+          ...result,
+          fallbackBlob: await previewPngBlob(result.preview.cloneNode(true)).catch(() => null)
+        };
     await saveCalendarAsset(
       resultRef,
-      result
+      durableResult
     );
 
     return resultRef;

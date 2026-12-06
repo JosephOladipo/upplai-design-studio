@@ -233,6 +233,14 @@ app.post('/api/ai/generate-multi-page-content', async (req, res) => {
   } catch (error) { reportError(res, error); }
   finally { aiBusy = false; }
 });
+app.post('/api/ai/direct-creative', (req,res,next) => aiImageUpload.single('image')(req,res,error=>error?failure(res,400,'INVALID_IMAGE','Reference must be under 10 MB.'):next()), async (req,res) => {
+  if (!checkRequest(req,res,true)) return;
+  if(req.file && !['image/png','image/jpeg','image/webp'].includes(req.file.mimetype)) return failure(res,400,'INVALID_IMAGE','Choose PNG, JPEG or WebP.');
+  aiBusy=true;
+  try { const input=JSON.parse(req.body.settings||'{}'); const {directCreative}=await import('./src/direct-creative.mjs'); res.json(await directCreative({config,input,image:req.file})); }
+  catch(error){reportError(res,error);} finally{aiBusy=false;}
+});
+
 app.post('/api/ai/ai-designer-plan', async (req, res) => {
   if (!checkRequest(req, res)) return;
   aiBusy = true;
@@ -262,6 +270,8 @@ app.post('/api/ai/design-plan', async (req, res) => {
     if (input.visualContext !== undefined && (typeof input.visualContext !== 'string' || input.visualContext.length > 6000)) return failure(res,400,'INVALID_INPUT','Generated visual context must be at most 6,000 characters.');
     const sanitized = Object.fromEntries(['headline','supportingCopy','cta','customDirection','visualStyle','composition'].map(k => [k,input[k]]));
     sanitized.visualContext = input.visualContext || '';
+    sanitized.brandingMode = ['prompt-only','brand-guided','strict-palette','brand-kit'].includes(input.brandingMode) ? input.brandingMode : 'brand-kit';
+    sanitized.palette = Array.isArray(input.palette) ? input.palette.filter(value => /^#[0-9a-f]{6}$/i.test(value)).slice(0, 6) : [];
     sanitized.renderMode = input.renderMode === 'full-ai-artwork' ? 'full-ai-artwork' : 'visual-native-text';
     sanitized.subjectType = subjectType;
     if (brandContext) sanitized.brandContext = brandContext;
@@ -278,6 +288,8 @@ app.post('/api/ai/design-plan', async (req, res) => {
   customDirection: sanitized.customDirection,
   visualContext: sanitized.visualContext,
   brandContext: sanitized.brandContext || null,
+  brandingMode: sanitized.brandingMode,
+  palette: sanitized.palette,
   expires: Date.now() + 24 * 60 * 60 * 1000
 });
     res.json({ plan, planId, mockMode: config.mockMode });

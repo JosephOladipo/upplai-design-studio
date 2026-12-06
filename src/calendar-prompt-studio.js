@@ -1,0 +1,8 @@
+const STORAGE_KEY = 'upplai-calendar-prompt-studio:v1';
+const text = value => String(value || '').trim();
+const read = () => { try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch { return {}; } };
+const write = value => localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+export const calendarPromptIdentity = row => `calendar:${row?.id || ''}`;
+export function compileCalendarPrompts(row = {}) { const copy = [text(row.headline), text(row.supportingCopy || row.rawCopy), text(row.cta)].filter(Boolean).join('\n'); const direction = text(row.designPrompt || row.ai?.designPrompt || row.creativeDirection || row.ai?.direction); const creative = ['Create a social design using the exact post copy below.', copy && `EXACT POST COPY (do not rewrite):\n${copy}`, direction && `CREATIVE DIRECTION:\n${direction}`, 'Do not apply automatic global Brand Kit restrictions.'].filter(Boolean).join('\n\n'); return { creative, production: ['PRODUCTION BRIEF', `Calendar identity: ${calendarPromptIdentity(row)}`, `Format: ${row.contentFormat || 'single-image'}`, creative, 'Preserve the supplied post copy exactly. Build a clear, accessible visual hierarchy; do not add facts.'].filter(Boolean).join('\n\n') }; }
+export function loadCalendarPrompt(row) { const saved = read()[calendarPromptIdentity(row)] || {}; const compiled = compileCalendarPrompts(row); return { ...compiled, prompt: saved.prompt || compiled.creative, lastUsed: saved.lastUsed || '' }; }
+export function saveCalendarPrompt(row, prompt, action = 'saved') { const all = read(), id = calendarPromptIdentity(row); all[id] = { prompt: text(prompt), lastUsed: text(prompt), action, updatedAt: new Date().toISOString() }; write(all); return all[id]; }

@@ -32,9 +32,10 @@ async function acceptFullArtwork({ client, config, image, backgroundPolicy, copy
 
 export async function generateVisual({ config, plan, quality, client, fullArtwork = false, copy = {}, brandInstruction = '', targetCanvas = null, reviewOnly = false, skipQualityReview = false }) {
   instructionText(copy.customDirection || ''); instructionText(brandInstruction, 'Brand AI Instructions');
-  const generationBrand = {...(copy.brandContext || {}),aiInstruction:brandInstruction || copy.brandContext?.aiInstruction || ''};
+  const promptOnly = copy.brandingMode === 'prompt-only';
+  const generationBrand = promptOnly ? {} : {...(copy.brandContext || {}),aiInstruction:brandInstruction || copy.brandContext?.aiInstruction || ''};
   const visualPolicy = resolveVisualPolicy(generationBrand,copy.customDirection || '',plan.imageStyle);
-  const sourceInstructions = artworkInstructions(generationBrand,copy.customDirection || '',plan.imageStyle);
+  const sourceInstructions = promptOnly ? 'PROMPT ONLY: preserve explicit user instructions and technical rendering requirements only. Do not apply Brand Kit, production visual restrictions, or corrective brand regeneration.' : artworkInstructions(generationBrand,copy.customDirection || '',plan.imageStyle);
   const canvasBackground = visualPolicy.backgroundColor;
   const metadata = {brandContext:generationBrand,canvasBackground,visualPolicy};
   const prompt = fullArtwork
@@ -51,7 +52,7 @@ export async function generateVisual({ config, plan, quality, client, fullArtwor
     const x = plan.subjectPlacement === 'left' ? 140 : 880; const y = plan.subjectPlacement === 'top' ? 260 : 1200;
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1536"><rect width="1024" height="1536" fill="${base}"/><circle cx="${x}" cy="${y}" r="240" fill="${generationBrand.colors?.primary || '#64748B'}"/><circle cx="${x - 65}" cy="${y - 60}" r="135" fill="${generationBrand.colors?.secondary || '#475569'}"/><path d="M${x - 100},${y + 200} l220,-90" stroke="${generationBrand.colors?.accent || '#A3A3A3'}" stroke-width="24"/></svg>`;
     const formatted = targetCanvas ? svg.replace('width="1024" height="1536"', `width="${targetCanvas.width}" height="${targetCanvas.height}" viewBox="0 0 1024 1536" preserveAspectRatio="xMidYMid meet"`) : svg;
-    return { image: 'data:image/svg+xml;base64,' + Buffer.from(formatted).toString('base64'), fullArtwork, backgroundPolicy, targetCanvas, ...metadata };
+    return { image: 'data:image/svg+xml;base64,' + Buffer.from(formatted).toString('base64'), fullArtwork, backgroundPolicy, targetCanvas, submittedImagePrompt: finalPrompt, ...metadata };
   }
   if (!client) { const module = await import('openai'); client = new module.default({ apiKey: config.apiKey, maxRetries: 0, timeout: config.timeout }); }
   const create = async extra => {
@@ -63,7 +64,7 @@ export async function generateVisual({ config, plan, quality, client, fullArtwor
     return imageResult(response.data?.[0]?.b64_json).image;
   };
   const image = await create('');
-  if (!fullArtwork || skipQualityReview) return { image, fullArtwork, backgroundPolicy, ...metadata };
+  if (!fullArtwork || skipQualityReview || promptOnly) return { image, fullArtwork, backgroundPolicy, submittedImagePrompt: finalPrompt, ...metadata };
   const accepted = await acceptFullArtwork({ client, config, image, backgroundPolicy, copy, visualPolicy, regenerate: create, reviewOnly });
   return { image: accepted.image, fullArtwork, backgroundPolicy, targetCanvas, ...metadata, artworkAcceptance: accepted.assessment, artworkReview: accepted.assessment?.qualityReview || null, artworkAttempts: accepted.attempts, artworkValidatorFallback: accepted.validatorFallback === true, artworkRequiresReview: accepted.requiresReview === true };
 }
@@ -71,9 +72,10 @@ export async function generateVisual({ config, plan, quality, client, fullArtwor
 export async function refineVisual({ config, plan, quality, image, instruction, client, fullArtwork = false, copy = {}, brandInstruction = '', targetCanvas = null, reviewOnly = false }) {
   if (!image?.buffer || !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimetype)) throw new Error('A valid PNG, JPG, or WebP visual is required for refinement.');
   instructionText(copy.customDirection || ''); instructionText(brandInstruction, 'Brand AI Instructions');
-  const generationBrand = {...(copy.brandContext || {}),aiInstruction:brandInstruction || copy.brandContext?.aiInstruction || ''};
+  const promptOnly = copy.brandingMode === 'prompt-only';
+  const generationBrand = promptOnly ? {} : {...(copy.brandContext || {}),aiInstruction:brandInstruction || copy.brandContext?.aiInstruction || ''};
   const visualPolicy = resolveVisualPolicy(generationBrand,copy.customDirection || '',plan.imageStyle);
-  const sourceInstructions = artworkInstructions(generationBrand,copy.customDirection || '',plan.imageStyle);
+  const sourceInstructions = promptOnly ? 'PROMPT ONLY: preserve explicit user instructions and technical rendering requirements only.' : artworkInstructions(generationBrand,copy.customDirection || '',plan.imageStyle);
   const canvasBackground = visualPolicy.backgroundColor;
   const metadata = {brandContext:generationBrand,canvasBackground,visualPolicy};
   const prompt = fullArtwork ? `Refine this complete social-media artwork. Preserve supplied text unless explicitly asked to change it. ${instruction}` : `Refine only this visual background. Preserve the composition unless requested otherwise. ${instruction}. Do not add text, logos, or watermarks.`;
