@@ -8,4 +8,6 @@ test('recovery scans without regeneration and restoration is confirmation-gated'
   assert.match(source, /recoverable-local/);
   assert.match(source, /Restoration requires explicit confirmation/);
   assert.match(source, /slice\(0,10\)/);
+  assert.match(source, /migrateRecoverableMedia/);
+  assert.match(source, /Existing changes differ/);
 });
