@@ -42,9 +42,12 @@ export async function saveCalendarAsset(resultRef, result) {
   // The editable DOM is the canonical source, but a serialized DOM can contain
   // short-lived blob URLs. Keep a rendered PNG beside it so previously created
   // designs remain reviewable after a reload.
-  const asset = multi ? { id: resultRef, type: result.type, width: result.width, height: result.height, style: result.style || '', slides: result.slides.map(slide => ({ slideId: slide.slideId, order: slide.order, type: slide.type, html: slide.preview?.outerHTML || '', fallbackBlob: slide.fallbackBlob instanceof Blob ? slide.fallbackBlob : null, width: slide.width, height: slide.height })), updatedAt: new Date().toISOString() } : { id: resultRef, type: 'single-image', html: result.preview.outerHTML, fallbackBlob: result.fallbackBlob instanceof Blob ? result.fallbackBlob : null, width: Number(result.preview.dataset?.canvasWidth) || 1080, height: Number(result.preview.dataset?.canvasHeight) || 1350, style: result.style || '', updatedAt: new Date().toISOString() };
+  const updatedAt = new Date().toISOString(), revision = `${resultRef}:v:${updatedAt}`;
+  const asset = multi ? { id: resultRef, type: result.type, width: result.width, height: result.height, style: result.style || '', slides: result.slides.map((slide,index) => ({ slideId: slide.slideId, order: slide.order, type: slide.type, html: slide.preview?.outerHTML || '', fallbackBlob: slide.fallbackBlob instanceof Blob ? slide.fallbackBlob : null, mediaRef: slide.fallbackBlob instanceof Blob ? `${revision}:slide:${index}` : '', width: slide.width, height: slide.height })), updatedAt } : { id: resultRef, type: 'single-image', html: result.preview.outerHTML, fallbackBlob: result.fallbackBlob instanceof Blob ? result.fallbackBlob : null, mediaRef: result.fallbackBlob instanceof Blob ? revision : '', width: Number(result.preview.dataset?.canvasWidth) || 1080, height: Number(result.preview.dataset?.canvasHeight) || 1350, style: result.style || '', updatedAt };
   if (multi && asset.slides.some(slide => !slide.html)) throw new Error('Generated page is unavailable for review storage.');
   await transact('readwrite', store => store.put(asset));
+  if (asset.fallbackBlob) { await saveMediaManifest({ id:asset.mediaRef, blob:asset.fallbackBlob, kind:'image', sourceRef:resultRef, versionOf:resultRef, mimeType:asset.fallbackBlob.type }); void syncMediaBlob({ mediaId:asset.mediaRef, blob:asset.fallbackBlob, contentType:'image' }); }
+  for (const slide of asset.slides || []) if (slide.fallbackBlob) { await saveMediaManifest({ id:slide.mediaRef, blob:slide.fallbackBlob, kind:'carousel-slide', sourceRef:resultRef, versionOf:resultRef, mimeType:slide.fallbackBlob.type }); void syncMediaBlob({ mediaId:slide.mediaRef, blob:slide.fallbackBlob, contentType:'carousel-slide' }); }
   return asset.id;
 }
 
@@ -118,8 +121,16 @@ async function imageDataUrlToBlob(dataUrl) {
 export async function savePublishingMedia(file, id = 'publishing-current-media') {
   if (!file || !id) throw new Error('Publishing media is unavailable for recovery.');
   await transact('readwrite', store => store.put({ id, type: 'publishing-media', file }));
+  if (file instanceof Blob && file.size) { await saveMediaManifest({ id, blob:file, kind:'media', mimeType:file.type }); void syncMediaBlob({ mediaId:id, blob:file, contentType:'media' }); }
   return id;
 }
+
+export async function saveCreativeArtwork(blob, id = `creative-artwork:${crypto.randomUUID()}`) {
+  if (!(blob instanceof Blob) || !blob.size) throw new Error('Artwork bytes are required before saving.');
+  await transact('readwrite', store => store.put({ id, type:'creative-artwork', blob, mimeType:blob.type, byteLength:blob.size, createdAt:new Date().toISOString() }));
+  await saveMediaManifest({ id, blob, kind:'image', mimeType:blob.type }); void syncMediaBlob({ mediaId:id, blob, contentType:'image' }); return id;
+}
+export async function loadCreativeArtwork(id) { const asset=await loadCalendarAsset(id); return asset?.type==='creative-artwork' ? asset.blob : retrieveCloudMedia(id); }
 
 export async function saveReelVisualAsset(file, id = `reel-visual:${crypto.randomUUID()}`) {
   if (!(file instanceof Blob) || !file.size) throw new Error('Generated Reel visual is unavailable.');

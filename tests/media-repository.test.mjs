@@ -21,4 +21,6 @@ test('asset database migration preserves the existing calendar-results store', a
   assert.match(source, /media-sync-queue/);
   assert.match(source, /saveMediaManifest\(\{ id: variantRef/);
   assert.match(source, /kind: 'reel'/);
+  assert.match(source, /saveCreativeArtwork/);
+  assert.match(source, /mediaRef: result\.fallbackBlob instanceof Blob/);
 });
