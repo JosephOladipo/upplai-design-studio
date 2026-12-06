@@ -1,5 +1,6 @@
 import { listMediaManifests, listSyncQueue } from '/src/media-repository.js';
 import { loadStoragePreferences, saveStoragePreferences } from '/src/storage-preferences.js';
+import { scanRecoverableMedia, createStorageBackup } from '/src/storage-recovery.js';
 
 const $ = id => document.getElementById(id);
 const status = message => { $('storage-status').textContent = message; };
@@ -25,4 +26,6 @@ async function render() {
 }
 $('storage-refresh').onclick=render; $('drive-connect').onclick=async()=>{try{const {authorizationUrl}=await request('/api/storage/drive/oauth/start?label=Google%20Drive');window.open(authorizationUrl,'upplai-drive-oauth','popup,width=560,height=720');status('Complete Google authorization in the new window, then refresh.');}catch(error){status(error.message);}};
 ['storage-default-account','storage-image-account','storage-reel-account','storage-variant-account'].forEach(id=>$(id).onchange=savePreferences); $('storage-cache-limit').onchange=event=>localStorage.setItem('upplai-storage-cache-limit',event.target.value);try{$('storage-cache-limit').value=localStorage.getItem('upplai-storage-cache-limit')||'1073741824';}catch{}
+$('storage-scan').onclick=async()=>{try{const records=await scanRecoverableMedia(),summary=records.reduce((all,item)=>(all[item.state]=(all[item.state]||0)+1,all),{});$('storage-recovery-status').textContent=`Scan complete: ${summary.registered||0} registered, ${summary['recoverable-local']||0} recoverable locally, ${summary['missing-media']||0} missing. Nothing was changed or regenerated.`;}catch(error){$('storage-recovery-status').textContent=`Scan failed: ${error.message}`;}};
+$('storage-backup').onclick=async()=>{try{const backup=await createStorageBackup();$('storage-recovery-status').textContent=`Metadata backup created at ${new Date(backup.createdAt).toLocaleString()}. Restoration remains confirmation-gated.`;}catch(error){$('storage-recovery-status').textContent=`Backup failed: ${error.message}`;}};
 window.addEventListener('message',event=>{if(event.origin===window.location.origin&&event.data?.type==='upplai-drive-connected')render();});document.addEventListener('workspace:changed',event=>{if(event.detail?.workspace==='storage')render();});
