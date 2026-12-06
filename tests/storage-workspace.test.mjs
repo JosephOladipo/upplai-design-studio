@@ -9,5 +9,8 @@ test('Storage workspace exposes account isolation and never offers destructive c
   assert.match(navigation, /'storage'/);
   assert.match(workspace, /drive-connections/);
   assert.match(workspace, /listSyncQueue/);
+  assert.match(workspace, /storage-default-account/);
+  assert.match(workspace, /storage-image-account/);
+  assert.match(workspace, /available/);
   assert.doesNotMatch(workspace, /deleteCalendarAsset|removeCalendarAsset|clear\(/);
 });

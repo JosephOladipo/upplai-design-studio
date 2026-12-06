@@ -1,5 +1,6 @@
 // Small browser-only store for Calendar review assets. Calendar metadata stays in localStorage.
 import { saveMediaManifest } from './media-repository.js';
+import { syncMediaBlob, retrieveCloudMedia } from './media-sync.js';
 const DB_NAME = 'upplai-design-studio-assets';
 const STORE_NAME = 'calendar-results';
 const VERSION = 2;
@@ -58,6 +59,7 @@ export async function saveMediaVariant(variantRef, { originalAssetRef = '', blob
   if (!variantRef || !(blob instanceof Blob) || !blob.size) throw new Error('A rendered resize variant is required.');
   await transact('readwrite', store => store.put({ id: variantRef, type: 'media-resize-variant', originalAssetRef, blob, transform, preset, platform, sourceRevision, adaptationMethod, background, status, mimeType: mimeType || blob.type, byteLength: blob.size, updatedAt: new Date().toISOString() }));
   await saveMediaManifest({ id: variantRef, blob, kind: 'variant', sourceRef: originalAssetRef, versionOf: sourceRevision, mimeType: mimeType || blob.type, metadata: { preset, platform, adaptationMethod } });
+  void syncMediaBlob({ mediaId: variantRef, blob, contentType:'variant' });
   return variantRef;
 }
 
@@ -94,7 +96,7 @@ export async function saveCarouselVisualAsset(id, dataUrl, metadata = {}) {
   const blob = dataUrl instanceof Blob ? dataUrl : await imageDataUrlToBlob(dataUrl);
   if (!blob.size || !/^image\/(?:png|jpeg|webp|svg\+xml)$/i.test(blob.type)) throw new Error('Generated carousel visual has an unsupported image format.');
   await transact('readwrite', store => store.put({ id, type: 'carousel-visual', blob, mimeType: blob.type, byteLength: blob.size, ...metadata, updatedAt: new Date().toISOString() }));
-  await saveMediaManifest({ id, blob, kind: 'carousel-slide', sourceRef: metadata.sourceRef || '', mimeType: blob.type, metadata });
+  await saveMediaManifest({ id, blob, kind: 'carousel-slide', sourceRef: metadata.sourceRef || '', mimeType: blob.type, metadata }); void syncMediaBlob({ mediaId:id, blob, contentType:'carousel-slide' });
   return id;
 }
 
@@ -120,22 +122,22 @@ export async function savePublishingMedia(file, id = 'publishing-current-media')
 
 export async function saveReelVisualAsset(file, id = `reel-visual:${crypto.randomUUID()}`) {
   if (!(file instanceof Blob) || !file.size) throw new Error('Generated Reel visual is unavailable.');
-  await transact('readwrite', store => store.put({ id, type: 'reel-visual', file })); await saveMediaManifest({ id, blob: file, kind: 'reel-visual', mimeType: file.type });
+  await transact('readwrite', store => store.put({ id, type: 'reel-visual', file })); await saveMediaManifest({ id, blob: file, kind: 'reel-visual', mimeType: file.type }); void syncMediaBlob({ mediaId:id, blob:file, contentType:'reel-visual' });
   return id;
 }
-export async function loadReelVisualAsset(id) { const asset = await loadCalendarAsset(id); return asset?.type === 'reel-visual' ? asset.file : null; }
+export async function loadReelVisualAsset(id) { const asset = await loadCalendarAsset(id); return asset?.type === 'reel-visual' ? asset.file : retrieveCloudMedia(id); }
 
 export async function saveReelUploadAsset(file, id = `reel-upload:${crypto.randomUUID()}`) {
   if (!(file instanceof Blob) || !file.size) throw new Error('Uploaded Reel media is unavailable.');
-  await transact('readwrite', store => store.put({ id, type: 'reel-upload', file })); await saveMediaManifest({ id, blob: file, kind: file.type.startsWith('audio/') ? 'audio' : 'reel-upload', mimeType: file.type }); return id;
+  const kind=file.type.startsWith('audio/') ? 'audio' : 'reel-upload'; await transact('readwrite', store => store.put({ id, type: 'reel-upload', file })); await saveMediaManifest({ id, blob: file, kind, mimeType: file.type }); void syncMediaBlob({ mediaId:id, blob:file, contentType:kind }); return id;
 }
-export async function loadReelUploadAsset(id) { const asset=await loadCalendarAsset(id); return asset?.type==='reel-upload'?asset.file:null; }
+export async function loadReelUploadAsset(id) { const asset=await loadCalendarAsset(id); return asset?.type==='reel-upload'?asset.file:retrieveCloudMedia(id); }
 
 export async function saveReelRenderAsset(file, id = `reel-render:${crypto.randomUUID()}`) {
   if (!(file instanceof Blob) || !file.size || file.type !== 'video/mp4') throw new Error('A completed MP4 video is required.');
-  await transact('readwrite', store => store.put({ id, type: 'reel-render', file })); await saveMediaManifest({ id, blob: file, kind: 'reel', mimeType: file.type }); return id;
+  await transact('readwrite', store => store.put({ id, type: 'reel-render', file })); await saveMediaManifest({ id, blob: file, kind: 'reel', mimeType: file.type }); void syncMediaBlob({ mediaId:id, blob:file, contentType:'reel' }); return id;
 }
-export async function loadReelRenderAsset(id) { const asset = await loadCalendarAsset(id); return asset?.type === 'reel-render' ? asset.file : null; }
+export async function loadReelRenderAsset(id) { const asset = await loadCalendarAsset(id); return asset?.type === 'reel-render' ? asset.file : retrieveCloudMedia(id); }
 
 export async function listAudioLibraryAssets() {
   const assets = await transact('readonly', store => store.getAll());

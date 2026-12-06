@@ -7,8 +7,12 @@ test('Drive storage uses OAuth, restricted drive.file scope, encrypted server to
   assert.match(drive, /auth\/drive\.file/);
   assert.match(drive, /aes-256-gcm/);
   assert.match(drive, /uploadType=resumable/);
+  assert.match(drive, /permissionId/);
+  assert.match(drive, /already connected/);
+  assert.match(drive, /downloadMedia/);
   assert.match(drive, /GOOGLE_DRIVE_CLIENT_SECRET/);
   assert.match(server, /\/api\/storage\/drive\/oauth\/start/);
   assert.match(server, /\/api\/storage\/drive\/upload/);
+  assert.match(server, /\/api\/storage\/drive\/connections\/:id\/details/);
   assert.match(env, /DRIVE_TOKEN_ENCRYPTION_KEY=/);
 });

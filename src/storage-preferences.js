@@ -1,0 +1,5 @@
+const KEY = 'upplai-storage-preferences:v1';
+const types = new Set(['image', 'variant', 'carousel-slide', 'reel-visual', 'reel-upload', 'reel', 'audio', 'pdf', 'media']);
+export function loadStoragePreferences() { try { const value = JSON.parse(localStorage.getItem(KEY)); return value && typeof value === 'object' ? { defaultConnectionId: value.defaultConnectionId || '', overrides: value.overrides || {} } : { defaultConnectionId:'', overrides:{} }; } catch { return { defaultConnectionId:'', overrides:{} }; } }
+export function saveStoragePreferences(value) { const next={ defaultConnectionId: String(value?.defaultConnectionId || ''), overrides: Object.fromEntries(Object.entries(value?.overrides || {}).filter(([type,id]) => types.has(type) && typeof id === 'string')) }; localStorage.setItem(KEY, JSON.stringify(next)); return next; }
+export function connectionForMedia(kind) { const preferences=loadStoragePreferences(); return preferences.overrides[kind] || preferences.defaultConnectionId || ''; }
