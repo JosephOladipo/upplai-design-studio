@@ -19,4 +19,6 @@ test('asset database migration preserves the existing calendar-results store', a
   assert.match(source, /objectStoreNames\.contains\(STORE_NAME\)/);
   assert.match(source, /media-manifest/);
   assert.match(source, /media-sync-queue/);
+  assert.match(source, /saveMediaManifest\(\{ id: variantRef/);
+  assert.match(source, /kind: 'reel'/);
 });

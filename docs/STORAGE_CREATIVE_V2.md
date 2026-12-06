@@ -3,7 +3,7 @@
 | Milestone | Status | Evidence / next action |
 | --- | --- | --- |
 | M0 Protection | PASS | Branch `codex/storage-creative-v2`; restored Creative Upgrade checkpoint `bf21c88`; existing stash preserved; generated media/backups ignored. |
-| M1 Central media storage | WIP | Durable manifest, SHA-256 checksum, explicit local/sync/verified/failed states and retry queue added; legacy asset database safely migrates to v2. Generation/recovery wiring remains. |
+| M1 Central media storage | WIP | Durable manifest, SHA-256 checksum, explicit local/sync/verified/failed states and retry queue added; variants, carousel visuals, Reel uploads/visuals/renders register durable bytes automatically. Legacy Calendar generation/recovery wiring remains. |
 | M2 Multi-account Drive | WIP | Server OAuth, encrypted token store, independent connection IDs, rename/disconnect, quota endpoint, private folders and checksum-verified resumable upload are implemented. Live authorization awaits credentials. |
 | M3 Recovery/backup/migration | TODO | Build browser scanner, verified migration and restore preview. |
 | M4 Memory/performance | TODO | Add quota/capacity reporting and safe cache controls. |
