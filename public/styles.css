@@ -872,6 +872,7 @@ html,body{max-width:100%;overflow-x:clip}img,video,canvas{max-width:100%}button,
 
 /* Audio Library uses the shared panel, input and button design tokens. */
 #section-audio{display:block;width:100%;max-width:1500px;min-width:0;padding-bottom:var(--mobile-bottom-nav-clearance,100px)}
+#section-storage{display:block;width:100%;max-width:1500px;min-width:0;padding-bottom:var(--mobile-bottom-nav-clearance,100px)}.storage-workspace{display:grid;gap:18px}.storage-actions{display:flex;gap:10px;flex-wrap:wrap}.storage-actions button{width:auto;margin:0}.storage-list{display:grid;gap:8px}.storage-list article{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;border:1px solid var(--ui-border);border-radius:8px}.storage-list article span{color:var(--grey);font-size:13px;word-break:break-word}.storage-list article button{width:auto;margin-left:auto}
 #section-audio[hidden]{display:none!important}
 .audio-library-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}
 .audio-library-row{padding:18px 0;border-bottom:1px solid var(--border-color,#dce2e8);overflow-wrap:anywhere}

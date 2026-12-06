@@ -1,13 +1,17 @@
 // Small browser-only store for Calendar review assets. Calendar metadata stays in localStorage.
 const DB_NAME = 'upplai-design-studio-assets';
 const STORE_NAME = 'calendar-results';
-const VERSION = 1;
+const VERSION = 2;
 
 function openDatabase(factory = globalThis.indexedDB) {
   return new Promise((resolve, reject) => {
     if (!factory) { reject(new Error('Persistent review storage is unavailable in this browser.')); return; }
     const request = factory.open(DB_NAME, VERSION);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      if (!request.result.objectStoreNames.contains('media-manifest')) request.result.createObjectStore('media-manifest', { keyPath: 'id' });
+      if (!request.result.objectStoreNames.contains('media-sync-queue')) request.result.createObjectStore('media-sync-queue', { keyPath: 'id' });
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error('Could not open review storage.'));
   });

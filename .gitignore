@@ -4,5 +4,8 @@ node_modules/
 !.env.example
 
 .media-tmp/
+.batch-reel-outputs/
+.creative-upgrade-backup-*/
+.storage-v2/
 .env.* 
 !.env.example 
