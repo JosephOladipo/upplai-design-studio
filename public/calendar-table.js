@@ -3,7 +3,7 @@ import {
   rowsInOrder, selectAllRows, selectTodayRows, selectUngeneratedRows, getSelectedRowsInOrder, bulkEditCalendarRows, bulkFieldValue
 } from '/src/calendar.js';
 import { createCalendarQueue, todayEligibleIds, calendarSingleImageInput } from '/src/calendar-generation.js';
-import { calendarResultRef, saveCalendarAsset, loadCalendarAsset, removeCalendarAsset, saveMediaVariant, loadMediaVariant, listMediaVariants } from '/src/calendar-assets.js';
+import { calendarResultRef, saveCalendarAsset, loadCalendarAsset, resolveCalendarArtwork, removeCalendarAsset, saveMediaVariant, loadMediaVariant, listMediaVariants } from '/src/calendar-assets.js';
 import { generateCalendarDesign } from '/app.js';
 import { generateCarouselDesign, generateCarouselStudio, studioProjectToDraft } from '/carousel.js';
 import { generateMultiPageDesign } from '/multi-page.js';
@@ -117,6 +117,7 @@ let selectedIds = new Set();
 let detailId = null;
 let reviewId = null;
 let reviewObjectUrl = null;
+let reviewLoadEpoch = 0;
 let carouselSlideIndex = 0;
 let activeBatch = null;
 let calendarPage = 1;
@@ -1108,9 +1109,11 @@ function previewFromAsset(asset) {
     image.alt = 'Saved Calendar design';
     image.dataset.canvasWidth = String(asset.width || 1080);
     image.dataset.canvasHeight = String(asset.height || 1350);
+    if (asset.recoveredFromCloud) image.dataset.recoveredFromCloud = 'true';
     image.style.cssText = `width:${asset.width || 1080}px;height:${asset.height || 1350}px;object-fit:cover;display:block;`;
     return image;
   }
+  if (!asset?.html || typeof asset.html !== 'string') return null;
   const template =
     document.createElement('template');
 
@@ -1138,7 +1141,7 @@ async function resultFor(row) {
   }
 
   const asset =
-    await loadCalendarAsset(row.resultRef);
+    await resolveCalendarArtwork(row.resultRef);
 
   if (!asset) return null;
 
@@ -1188,6 +1191,9 @@ function clearReviewPreview() {
   reviewObjectUrl = null;
   reviewPreview.replaceChildren();
 }
+function boundedReviewResult(row, timeoutMs = 12000) {
+  return Promise.race([resultFor(row),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Artwork retrieval timed out. Check the connected Drive account or retry.')),timeoutMs))]);
+}
 
 function renderCarouselReview(row, result) {
   const slides = result?.slides || [];
@@ -1233,6 +1239,7 @@ async function openReview(row) {
   }
 
   reviewId = row.id;
+  const epoch = ++reviewLoadEpoch;
 
   renderReviewNavigation();
 
@@ -1285,11 +1292,13 @@ async function openReview(row) {
     reviewMeta.append(field);
   }
 
-  reviewMessage.textContent = 'Loading generated design…';
+  reviewMessage.textContent = 'Loading local artwork; retrieving the verified Drive copy if needed…';
 
-  const result = await resultFor(row);
+  let result;
+  try { result = await boundedReviewResult(row); }
+  catch(error) { if(epoch!==reviewLoadEpoch||reviewId!==row.id)return; reviewPreview.textContent='Artwork unavailable.';reviewMessage.textContent=`${error.message||'Artwork could not be retrieved.'} Retry this design or reconnect the Drive account that contains its verified copy.`;return; }
 
-  if (reviewId !== row.id) {
+  if (epoch !== reviewLoadEpoch || reviewId !== row.id) {
     return;
   }
 
@@ -1303,7 +1312,7 @@ async function openReview(row) {
       const blob =
         await previewPngBlob(result.preview);
 
-      if (reviewId !== row.id) {
+      if (epoch !== reviewLoadEpoch || reviewId !== row.id) {
         return;
       }
 
@@ -1326,20 +1335,20 @@ async function openReview(row) {
           ? 'This preview was generated from earlier content. Regenerate it to use the current post.'
           : normalizeStatus(row.status) === 'failed'
             ? 'Showing the last successful preview. The latest regeneration failed.'
-            : '';
+            : (result.preview.dataset?.recoveredFromCloud === 'true' ? 'Artwork recovered successfully from Google Drive.' : 'Artwork recovered successfully.');
     } catch {
       reviewPreview.textContent =
-        'Design preview could not be loaded.';
+        'Artwork unavailable.';
 
       reviewMessage.textContent =
-        'Design preview could not be loaded.';
+        'Artwork was found but could not be rendered. Retry retrieval or reconnect the Drive account that stores the verified copy.';
     }
   } else {
     reviewPreview.textContent =
-      'Design preview could not be loaded.';
+      'Artwork unavailable.';
 
     reviewMessage.textContent =
-      'Generated preview is unavailable. Regenerate this design to review it.';
+      'No local or verified cloud artwork is available for this design. Retry after reconnecting its Drive account; nothing was regenerated.';
   }
 }
 

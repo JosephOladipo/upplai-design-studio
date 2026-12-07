@@ -1,4 +1,4 @@
-import { loadCalendarAsset } from './calendar-assets.js';
+import { loadCalendarAsset, loadMediaVariant } from './calendar-assets.js';
 import { normalizeAudio } from './reel-timeline.js';
 
 function ready(element, event) {
@@ -26,9 +26,9 @@ export class ReelMedia {
         if (this.disposed) throw new Error('Media loading cancelled.');
         let source, video = false;
         if (scene.visualAssetRef) {
-          const asset = await loadCalendarAsset(scene.visualAssetRef);
-          if (!asset?.file) throw new Error('A Reel visual is missing from this browser. Re-upload it before playing or rendering.');
-          source = URL.createObjectURL(asset.file); this.urls.push(source); video = asset.file.type.startsWith('video/');
+          const asset = await loadCalendarAsset(scene.visualAssetRef), variant = asset?.file ? null : await loadMediaVariant(scene.visualAssetRef), file=asset?.file || variant?.blob;
+          if (!(file instanceof Blob) || !file.size) throw new Error('The selected Reel artwork is unavailable locally and its cloud copy could not be retrieved. Reconnect its Drive account and try again.');
+          source = URL.createObjectURL(file); this.urls.push(source); video = file.type.startsWith('video/');
         } else if (scene.imageRef) {
           // Legacy URL scenes are decoded with CORS; binary URLs never enter project metadata.
           if (!/^(https?:\/\/|\/)/.test(scene.imageRef)) throw new Error('Re-upload this legacy image to store it safely.');

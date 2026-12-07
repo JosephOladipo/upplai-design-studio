@@ -50,6 +50,16 @@ export async function saveMediaManifest({ id, blob, kind = 'image', sourceRef = 
 
 export async function getMediaManifest(id) { return transaction([MANIFEST], 'readonly', tx => tx.objectStore(MANIFEST).get(id)); }
 export async function listMediaManifests() { return transaction([MANIFEST], 'readonly', tx => tx.objectStore(MANIFEST).getAll()); }
+// Cloud recovery restores metadata only. It never invents a new asset ID or
+// overwrites a newer local record, which keeps relationships and dedupe stable.
+export async function mergeRecoveredMediaManifests(records = []) {
+  const safe = records.filter(item => item && typeof item.id === 'string' && item.id && typeof item.checksum === 'string');
+  return transaction([MANIFEST], 'readwrite', tx => {
+    const store=tx.objectStore(MANIFEST); let merged=0;
+    for (const record of safe) { const request=store.get(record.id); request.onsuccess=()=>{ const current=request.result; if (!current || String(current.updatedAt || '') <= String(record.updatedAt || '')) { store.put({ ...record, state:record.cloud?.fileId ? 'cloud-verified' : (record.state || 'saved-local'), recoveredAt:new Date().toISOString() }); merged += 1; } }; }
+    return { result:{ received:safe.length, merged } };
+  });
+}
 export async function findMediaByChecksum(checksum) {
   if (!checksum) return null;
   return (await listMediaManifests()).find(item => item.checksum === checksum) || null;

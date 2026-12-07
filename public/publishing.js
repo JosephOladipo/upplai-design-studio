@@ -1,5 +1,5 @@
 import { attachedMediaInput } from './publishing-vision.js';
-import { loadCalendarAsset, savePublishingMedia, saveMediaVariant, loadMediaVariant } from '/src/calendar-assets.js';
+import { loadCalendarAsset, savePublishingMedia, saveMediaVariant, loadMediaVariant, loadReelRenderAsset } from '/src/calendar-assets.js';
 import { mountResizeEditor } from '/src/resize-editor.mjs';
 import { platformFitRecommendations, imageDimensions, initialResizeTransform, renderResizedImage, assertImageDimensions } from '/src/media-resize.mjs';
 import { formatPresets } from '/src/design-format.js';
@@ -223,7 +223,7 @@ smartAdaptationTrigger.onclick = async () => {
     await mountSmartAdaptationWorkspace(smartAdaptationHost, { source: state.media, sourceId: sourceVariantRef(), sourceRevision: String(state.contentContext?.inputFingerprint || state.generatedRef || 'v1'), copy: state.contentContext, brand, onVariant: (format, item) => {
       for (const channel of selectedPlatforms().filter(channel => resizePresetFor(channel).width === format.width && resizePresetFor(channel).height === format.height)) state.approvedVariants[channel.key] = { ...item, sourceRef: sourceVariantRef(), sourceRevision: String(state.contentContext?.inputFingerprint || state.generatedRef || 'v1'), platform: channel.service, preset: format.id };
       savePublishingDraft(); renderPreparedVariants().catch(() => {});
-    }, onSendToPublishing: values => { out.textContent = `${Object.keys(values).length} approved variant${Object.keys(values).length === 1 ? '' : 's'} retained for the selected Publishing destinations.`; }, onSendToReels: values => { document.dispatchEvent(new CustomEvent('smart-adaptation:reels-ready', { detail: { variants: values } })); out.textContent = `${Object.keys(values).length} approved vertical variant${Object.keys(values).length === 1 ? '' : 's'} sent to Reel Builder.`; } });
+    }, onSendToPublishing: values => { out.textContent = `${Object.keys(values).length} approved variant${Object.keys(values).length === 1 ? '' : 's'} retained for the selected Publishing destinations.`; }, onSendToReels: async values => { let resolve,reject;const completion={promise:new Promise((res,rej)=>{resolve=res;reject=rej;}),resolve,reject};document.dispatchEvent(new CustomEvent('smart-adaptation:reels-ready',{detail:{variants:values,title:state.contentContext.headline||'Approved vertical variant',caption:caption.value,completion}}));await completion.promise;out.textContent=`${Object.keys(values).length} approved vertical variant${Object.keys(values).length===1?'':'s'} loaded in Reel Builder.`; } });
   } catch (error) { out.textContent = error.message || 'Smart Resize could not be opened.'; }
 };
 function renderLinkedinDocumentControl() { const host = q('publishing-linkedin-document'); if (!host) return; const linkedIn = isCarousel() && selectedPlatforms().some(channel => channel.service === 'linkedin'); host.hidden = !linkedIn; if (!linkedIn) return; const input = q('publishing-linkedin-document-title'); const derived = state.contentContext.headline || caption.value.split(/\r?\n/).find(line => line.trim()) || 'Upplai Carousel'; if (!state.linkedinDocumentTitle) state.linkedinDocumentTitle = linkedinDocumentTitle(derived); input.value = state.linkedinDocumentTitle; }
@@ -818,6 +818,7 @@ document.addEventListener('publishing:generated', async (event) => {
   if (!preserveAltText) { altText.value = ''; state.platformAltText = {}; state.slideAltText = []; }
   if (!preserveCaption) {
     setCaptionContext(result);
+    if (typeof result.caption === 'string') caption.value = result.caption;
     state.captionMode = 'generic';
   }
 
@@ -826,8 +827,8 @@ q('publishing-ai-results').replaceChildren();
   if (!preserveAltText && Array.isArray(carousel?.slides)) state.slideAltText = carousel.slides.map(() => '');
 
   if (result.reelMediaRef) {
-    const asset = await loadCalendarAsset(result.reelMediaRef);
-    if (!asset?.file || asset.file.type !== 'video/mp4') throw new Error('The rendered Reel MP4 could not be loaded. Return to Reels and render it again.');
+    const asset = { file:await loadReelRenderAsset(result.reelMediaRef) };
+    if (!(asset.file instanceof Blob) || asset.file.type !== 'video/mp4') throw new Error('The rendered Reel MP4 is unavailable locally and its verified cloud copy could not be retrieved. Reconnect its Drive account and try again.');
     state.media = asset.file;
     state.mediaRef = await savePublishingMedia(state.media, `publishing-reel:${result.reelMediaRef}`);
     prepareVideoMediaPreview(state.media);
@@ -880,6 +881,14 @@ q('publishing-ai-results').replaceChildren();
     completion?.reject(error);
     console.error('[CAROUSEL PUBLISH] Publishing handoff failed', error);
   } finally { hideProcessing(publishingHandoffOperation); }
+});
+
+// Batch Reel handoff creates editable drafts only; it deliberately never calls
+// provider APIs. The durable MP4 refs remain the source of truth for delivery.
+document.addEventListener('publishing:reel-batch', event => {
+  const detail=event.detail||{}, items=(detail.items||[]).filter(item=>item?.approved&&item.mediaRef);
+  try { if(!items.length) throw new Error('No completed, approved Reels were supplied.'); const key='upplai-reel-publishing-batch:v1', previous=JSON.parse(localStorage.getItem(key)||'{"items":[]}'), seen=new Set((previous.items||[]).map(item=>item.mediaRef)), additions=items.filter(item=>!seen.has(item.mediaRef)); if(!additions.length) throw new Error('Those Reel publishing drafts already exist. Open Batch Publishing to edit them.'); const draft={id:previous.id||`reel-batch:${crypto.randomUUID()}`,items:[...(previous.items||[]),...additions],updatedAt:new Date().toISOString()}; localStorage.setItem(key,JSON.stringify(draft)); let panel=document.getElementById('reel-publishing-batch-draft'); if(!panel){panel=document.createElement('section');panel.id='reel-publishing-batch-draft';panel.className='publishing-batch';q('publishing-composer').after(panel);} panel.innerHTML=`<header><h2>Batch Reel Publishing drafts</h2><p class="hint">${draft.items.length} approved Reel draft${draft.items.length===1?'':'s'} ready. Review captions and destinations before publishing.</p></header><div class="batch-publish-items"></div>`;const list=panel.querySelector('.batch-publish-items');for(const item of draft.items){const row=document.createElement('article');row.className='batch-post';row.innerHTML=`<strong>${item.title}</strong><small>${item.width} × ${item.height} · ${item.duration}s · Calendar ${item.calendarPostId||'not linked'}</small><label>Caption<textarea rows="3">${item.caption}</textarea></label><p class="hint">${Object.keys(item.platformCaptions||{}).length?'Platform-specific captions preserved.':'No caption yet — add one before publishing.'}</p>`;row.querySelector('textarea').onchange=e=>{item.caption=e.target.value;localStorage.setItem(key,JSON.stringify(draft));};list.append(row);} document.dispatchEvent(new Event('navigate:publishing'));detail.completion?.resolve({draftId:draft.id,added:additions.length}); }
+  catch(error){detail.completion?.reject(error);}
 });
 
 syncModeControl();

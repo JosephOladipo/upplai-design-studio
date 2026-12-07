@@ -173,6 +173,15 @@ async function useUploadedMedia(files,detail={}){
   pause();project=next;selected=0;save();render();document.dispatchEvent(new Event('navigate:reels'));
   return {sceneCount:project.scenes.length,projectId:project.id};
 }
+async function useAdaptedVariants(variants, detail={}) {
+  const adapted=variants.filter(value=>value?.assetRef&&value.width&&value.height);
+  if(!adapted.length) throw new Error('No approved adapted artwork was supplied.');
+  const next=createReelProject({title:detail.title||'Approved adapted artwork',sourceText:detail.caption||'',creationMode:'manual'});
+  next.source={kind:'approved-variant',identity:adapted.map(value=>value.assetRef),revision:adapted.map(value=>value.sourceRevision||'')};
+  const preferences=startPreferences(adapted.length>1?3:8);
+  for(const value of adapted){const scene=createScene({duration:preferences.duration||8,motion:preferences.motion||'zoom-in',textAnimation:preferences.textAnimation||'fade',bodyText:preferences.cta||'',visualType:'uploaded-media',visualMediaType:'image'});scene.visualAssetRef=value.assetRef;scene.adaptation={assetRef:value.assetRef,sourceRef:value.sourceRef||'',sourceRevision:value.sourceRevision||'',width:value.width,height:value.height,platform:value.platform||'',method:value.method||value.adaptationMethod||'native'};next.scenes.push(scene);}
+  appendCtaOutro(next,preferences);pause();project=next;selected=0;save();render();document.dispatchEvent(new Event('navigate:reels'));return {sceneCount:project.scenes.length,projectId:project.id};
+}
 q('reel-create').onclick=()=>{pause();project=createReelProject({title:q('reel-title').value,sourceText:q('reel-source').value,creationMode:q('reel-creation-mode').value});project.audio=normalizeAudio();selected=0;save();clearCompleted();render();};
 document.getElementById('reel-back').onclick=()=>navigateBackFromWorkspace('create');
 document.getElementById('reel-edit-selected').onclick=()=>{const controls=document.querySelector('.reel-advanced');if(controls){controls.open=true;controls.scrollIntoView({block:'nearest',behavior:'smooth'});}};
@@ -222,7 +231,7 @@ q('reel-send-publishing').onclick=async()=>{
   if(!validRender(project))return;
   const button=q('reel-send-publishing');button.disabled=true;q('reel-render-status').textContent='Preparing your Reel for Publishing…';
   try {
-    await handoffToPublishing({ source:'reel-builder', contentType:'video', reelMediaRef:project.render.assetRef, mimeType:'video/mp4', title:project.title, headline:project.title, supportingCopy:project.sourceText, reelContext:{ ...(project.render.context||{}), title:project.title, topic:project.sourceText, projectId:project.id, sourceIdentity:project.source||null, calendarRowId:project.calendar?.rowId||null, calendarSource:project.calendar?.source||null, totalDuration:totalDuration(project), scenes:project.scenes.map((scene,order)=>({order,headline:scene.headline,bodyText:scene.bodyText,visualDirection:scene.visualDirection})) } });
+    await handoffToPublishing({ source:'reel-builder', contentType:'video', reelMediaRef:project.render.assetRef, mimeType:'video/mp4', title:project.title, headline:project.title, caption:project.sourceText, supportingCopy:project.sourceText, reelContext:{ ...(project.render.context||{}), title:project.title, topic:project.sourceText, projectId:project.id, sourceIdentity:project.source||null, calendarRowId:project.calendar?.rowId||null, calendarSource:project.calendar?.source||null, totalDuration:totalDuration(project), scenes:project.scenes.map((scene,order)=>({order,headline:scene.headline,bodyText:scene.bodyText,visualDirection:scene.visualDirection})) } });
     q('reel-render-status').textContent='Your Reel is ready in Publishing.';
   } catch(error) { q('reel-render-status').textContent=error.message||'Your Reel could not be sent to Publishing.'; }
   finally { button.disabled=!validRender(project); }
@@ -271,14 +280,14 @@ document.addEventListener('reel:use-rendered-designs', async event => {
     if(!detail.completion)alert(error.message||'Design could not be added to Reel.');
   }
 });
-// Smart Resize hands off only explicitly approved vertical artwork. The blob
-// remains in the shared IndexedDB repository; this scene import preserves the
-// user's existing audio/timing controls and avoids another padding pass.
+// Smart Resize hands off explicitly approved artwork by stable variant ID.
+// 1080×1920 inputs are already Reel-native; other sizes use the existing
+// browser Reel composition without generating or replacing their pixels.
 document.addEventListener('smart-adaptation:reels-ready', async event => {
-  const approved = Object.values(event.detail?.variants || {}).filter(value => value?.blob instanceof Blob && value.width === 1080 && value.height === 1920);
-  if (!approved.length) return;
-  try { await useUploadedMedia(approved.map(value => new File([value.blob], 'approved-vertical.png', { type: value.blob.type || 'image/png' })), { title: 'Approved vertical variant', source: 'smart-adaptation', sourceKind: 'approved-variant' }); q('reel-start-status').textContent = `${approved.length} approved vertical variant${approved.length === 1 ? '' : 's'} added without extra framing.`; }
-  catch (error) { q('reel-start-status').textContent = error.message || 'Approved vertical variant could not be added.'; }
+  const approved = Object.values(event.detail?.variants || {}).filter(value => value?.assetRef && value.width && value.height);
+  if (!approved.length) { q('reel-start-status').textContent='No approved adapted variant was selected for Reel Builder.'; return; }
+  try { const direct=approved.filter(value=>value.width===1080&&value.height===1920).length,result=await useAdaptedVariants(approved,{title:event.detail?.title||'Approved adapted artwork',caption:event.detail?.caption||'',cta:event.detail?.cta||''}); q('reel-start-status').textContent = `${approved.length} approved variant${approved.length===1?'':'s'} loaded${direct?`; ${direct} Reel-native item${direct===1?'':'s'} used without reframing`:''}.`; event.detail?.completion?.resolve(result); }
+  catch (error) { q('reel-start-status').textContent = error.message || 'Approved vertical variant could not be added.'; event.detail?.completion?.reject(error); }
 });
 document.addEventListener('reel:use-uploaded-media', async event => {
   const detail=event.detail||{};

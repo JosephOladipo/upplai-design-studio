@@ -43,6 +43,38 @@ export async function disconnectConnection(id) { const store = await readStore()
 export async function quota(id) { const { token } = await connectionWithToken(id), response = await fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', { headers: { authorization: `Bearer ${token.access_token}` } }); const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || 'Could not read Drive storage quota.'); return body.storageQuota; }
 export async function connectionDetails(id) { const { store, connection, token } = await connectionWithToken(id), details = await identityForToken(token); Object.assign(connection, details); if (!connection.label || connection.label === 'Google Drive') connection.label = details.displayName || details.email || connection.label; await writeStore(store); return { ...publicConnection(connection), storageQuota: details.storageQuota }; }
 async function appFolder(token) { const query = encodeURIComponent("mimeType='application/vnd.google-apps.folder' and name='Upplai Design Studio' and trashed=false"); const existing = await fetch(`https://www.googleapis.com/drive/v3/files?q=${query}&spaces=drive&fields=files(id,name)`, { headers: { authorization: `Bearer ${token.access_token}` } }).then(response => response.json()); if (existing.files?.[0]?.id) return existing.files[0].id; const created = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', { method: 'POST', headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Upplai Design Studio', mimeType: 'application/vnd.google-apps.folder' }) }).then(response => response.json()); if (!created.id) throw new Error('Could not create the private Upplai Drive folder.'); return created.id; }
+const BACKUP_TYPE = 'metadata-backup';
+function backupName(id) { return `upplai-backup-${String(id).replace(/[^a-z0-9-]/gi, '').slice(-80)}.json`; }
+
+// Metadata backups deliberately use the same private app folder as media, but
+// are marked separately so they can be discovered without downloading assets.
+export async function uploadMetadataBackup({ connectionId, backup }) {
+  if (!backup?.id || !backup?.createdAt || !backup?.payload) throw new Error('A versioned metadata backup is required.');
+  const body = Buffer.from(JSON.stringify(backup), 'utf8');
+  if (body.length > 8 * 1024 * 1024) throw new Error('Metadata backup is too large. Media bytes are stored separately.');
+  const { token } = await connectionWithToken(connectionId), parent = await appFolder(token);
+  const metadata = { name: backupName(backup.id), parents: [parent], mimeType: 'application/json', appProperties: { upplaiContentType: BACKUP_TYPE, upplaiBackupId: String(backup.id), upplaiSchemaVersion: String(backup.version || 1), upplaiCreatedAt: String(backup.createdAt) } };
+  const created = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name,createdTime,size,appProperties', { method: 'POST', headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json' }, body: JSON.stringify(metadata) });
+  const file = await created.json(); if (!created.ok || !file.id) throw new Error(file.error?.message || 'Could not create metadata backup.');
+  const written = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(file.id)}?uploadType=media&fields=id,name,createdTime,size,appProperties`, { method: 'PATCH', headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json' }, body });
+  const result = await written.json(); if (!written.ok || !result.id) throw new Error(result.error?.message || 'Could not save metadata backup.');
+  return { fileId: result.id, name: result.name, createdAt: backup.createdAt, version: backup.version };
+}
+export async function listMetadataBackups(connectionId) {
+  const { token } = await connectionWithToken(connectionId);
+  const query = encodeURIComponent(`appProperties has { key='upplaiContentType' and value='${BACKUP_TYPE}' } and trashed=false`);
+  const response = await fetch(`https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=createdTime desc&fields=files(id,name,createdTime,size,appProperties)`, { headers: { authorization: `Bearer ${token.access_token}` } });
+  const body = await response.json(); if (!response.ok) throw new Error(body.error?.message || 'Could not discover metadata backups.');
+  return (body.files || []).map(file => ({ fileId:file.id, name:file.name, createdAt:file.appProperties?.upplaiCreatedAt || file.createdTime, version:Number(file.appProperties?.upplaiSchemaVersion || 1), backupId:file.appProperties?.upplaiBackupId || '' }));
+}
+export async function downloadMetadataBackup({ connectionId, fileId }) {
+  const { token } = await connectionWithToken(connectionId);
+  const response = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, { headers: { authorization: `Bearer ${token.access_token}` } });
+  if (!response.ok) throw new Error('Cloud backup is unavailable from this Drive account.');
+  const backup = JSON.parse(Buffer.from(await response.arrayBuffer()).toString('utf8'));
+  if (!backup?.id || !backup?.payload || !Number.isInteger(backup.version)) throw new Error('Cloud backup has an invalid format.');
+  return backup;
+}
 export async function uploadMedia({ connectionId, buffer, name, mimeType, checksum, contentType = 'media' }) { if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('Media bytes are required for Drive upload.'); const actual = crypto.createHash('sha256').update(buffer).digest('hex'); if (checksum && actual !== checksum) throw new Error('Media checksum changed before upload; keep the local original and try again.'); const { token } = await connectionWithToken(connectionId), parent = await appFolder(token), metadata = { name: String(name || `${contentType}-${actual.slice(0, 12)}`).slice(0, 180), parents: [parent], appProperties: { upplaiChecksum: actual, upplaiContentType: contentType } };
   const start = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,webViewLink,size,md5Checksum', { method: 'POST', headers: { authorization: `Bearer ${token.access_token}`, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': mimeType || 'application/octet-stream', 'x-upload-content-length': String(buffer.length) }, body: JSON.stringify(metadata) }); const location = start.headers.get('location'); if (!start.ok || !location) throw new Error((await start.text()) || 'Could not start resumable Drive upload.'); const uploaded = await fetch(location, { method: 'PUT', headers: { authorization: `Bearer ${token.access_token}`, 'content-length': String(buffer.length), 'content-type': mimeType || 'application/octet-stream' }, body: buffer }); const file = await uploaded.json(); if (!uploaded.ok || !file.id) throw new Error(file.error?.message || 'Drive upload failed.'); return { fileId: file.id, name: file.name, webViewLink: file.webViewLink || '', checksum: actual, bytes: Number(file.size) || buffer.length };
 }

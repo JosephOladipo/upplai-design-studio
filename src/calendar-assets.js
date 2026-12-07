@@ -1,5 +1,5 @@
 // Small browser-only store for Calendar review assets. Calendar metadata stays in localStorage.
-import { saveMediaManifest } from './media-repository.js';
+import { saveMediaManifest, listMediaManifests } from './media-repository.js';
 import { syncMediaBlob, retrieveCloudMedia } from './media-sync.js';
 const DB_NAME = 'upplai-design-studio-assets';
 const STORE_NAME = 'calendar-results';
@@ -55,6 +55,15 @@ export async function loadCalendarAsset(resultRef) {
   if (!resultRef) return null;
   return transact('readonly', store => store.get(resultRef));
 }
+// One non-destructive resolver for Calendar/Review consumers. Legacy assets
+// may retain only a mediaRef, while recovered installations may retain only a
+// verified Drive manifest. Keep the calendar result ID and relationships intact.
+export async function resolveCalendarArtwork(resultRef) {
+  const asset=await loadCalendarAsset(resultRef); if(!asset) return null;
+  const hydrate=async item=>{if(!item) return item;if(item.fallbackBlob instanceof Blob&&item.fallbackBlob.size) return item;const blob=await retrieveCloudMedia(item.mediaRef||item.id||resultRef);return blob?{...item,fallbackBlob:blob,recoveredFromCloud:true}:item;};
+  if(Array.isArray(asset.slides)) return {...asset,slides:await Promise.all(asset.slides.map(hydrate))};
+  return hydrate(asset);
+}
 export async function listCalendarAssets() { return transact('readonly', store => store.getAll()); }
 export async function loadStoredMediaBlob(id) {
   const asset = await loadCalendarAsset(id);
@@ -70,19 +79,30 @@ export async function loadStoredMediaBlob(id) {
 export async function saveMediaVariant(variantRef, { originalAssetRef = '', blob, transform, preset = 'custom', platform = '', mimeType = '', sourceRevision = '', adaptationMethod = 'native', background = {}, status = 'ready' } = {}) {
   if (!variantRef || !(blob instanceof Blob) || !blob.size) throw new Error('A rendered resize variant is required.');
   await transact('readwrite', store => store.put({ id: variantRef, type: 'media-resize-variant', originalAssetRef, blob, transform, preset, platform, sourceRevision, adaptationMethod, background, status, mimeType: mimeType || blob.type, byteLength: blob.size, updatedAt: new Date().toISOString() }));
-  await saveMediaManifest({ id: variantRef, blob, kind: 'variant', sourceRef: originalAssetRef, versionOf: sourceRevision, mimeType: mimeType || blob.type, metadata: { preset, platform, adaptationMethod } });
+  await saveMediaManifest({ id: variantRef, blob, kind: 'variant', sourceRef: originalAssetRef, versionOf: sourceRevision, mimeType: mimeType || blob.type, metadata: { preset, platform, adaptationMethod, transform, background, status, width:transform?.target?.width || 0, height:transform?.target?.height || 0 } });
   void syncMediaBlob({ mediaId: variantRef, blob, contentType:'variant' });
   return variantRef;
 }
 
 export async function loadMediaVariant(variantRef) {
   const asset = await loadCalendarAsset(variantRef);
-  return asset?.type === 'media-resize-variant' ? asset : null;
+  if (asset?.type === 'media-resize-variant') return asset;
+  // A recovered browser has metadata but not IndexedDB bytes. Resolve the
+  // verified Drive original without changing its stable variant identity.
+  const blob = await retrieveCloudMedia(variantRef);
+  return blob ? { id:variantRef, type:'media-resize-variant', blob, mimeType:blob.type, recoveredFromCloud:true } : null;
 }
 
 export async function listMediaVariants(originalAssetRef = '') {
   const assets = await transact('readonly', store => store.getAll());
   return assets.filter(asset => asset.type === 'media-resize-variant' && (!originalAssetRef || asset.originalAssetRef === originalAssetRef));
+}
+// Reconstructs the workspace cards from either IndexedDB or a restored media
+// manifest. It never renders or regenerates an adaptation.
+export async function listRecoverableMediaVariants(originalAssetRef = '') {
+  const local=await listMediaVariants(originalAssetRef), known=new Set(local.map(item=>item.id));
+  const remote=(await listMediaManifests()).filter(item=>item.kind==='variant'&&item.sourceRef===originalAssetRef&&!known.has(item.id)).map(item=>({ id:item.id,type:'media-resize-variant',originalAssetRef:item.sourceRef,sourceRevision:item.versionOf||'',preset:item.metadata?.preset||'',platform:item.metadata?.platform||'',adaptationMethod:item.metadata?.adaptationMethod||'native',transform:item.metadata?.transform||{},background:item.metadata?.background||{},status:item.metadata?.status||'ready',width:Number(item.metadata?.width)||Number(item.metadata?.transform?.target?.width)||0,height:Number(item.metadata?.height)||Number(item.metadata?.transform?.target?.height)||0,mimeType:item.mimeType||'',cloud:item.cloud||null,recoveredFromManifest:true }));
+  return [...local,...remote];
 }
 
 export async function removeCalendarAsset(resultRef) {
