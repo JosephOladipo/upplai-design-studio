@@ -32,6 +32,7 @@ const { readConfig, qualityMap } = require('./src/ai-config.cjs');
 const { randomUUID } = require('node:crypto');
 const config = readConfig();
 const app = express();
+require('./src/access-control.cjs').installAccessControl(app);
 const mediaTempDir = path.join(__dirname, '.media-tmp');
 fs.mkdirSync(mediaTempDir, { recursive: true });
 const batchReelDir = path.join(__dirname, '.batch-reel-outputs');

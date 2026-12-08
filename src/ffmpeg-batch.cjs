@@ -29,7 +29,7 @@ async function available(options={}) { try { await run(executable('UPPLAI_FFPROB
 async function render({ imagePath, audioPath='', outputPath, duration=8, width=1080, height=1920, motion='default', audio={} }, options={}) {
   if (!await available(options)) throw new Error('FFmpeg/FFprobe are unavailable to this server. Set UPPLAI_FFMPEG_PATH and UPPLAI_FFPROBE_PATH, or restart the server after updating PATH.');
   if (!Number.isFinite(duration)||duration<2||duration>3600) throw new Error('Batch Reel duration must be 2–3600 seconds.');
-  if (![[1080,1920],[1080,1080],[1920,1080]].some(([w,h])=>w===width&&h===height)) throw new Error('Unsupported Batch Reel dimensions.');
+  if (![width,height].every(v=>Number.isInteger(v)&&v>=2&&v<=4096&&v%2===0)||width*height>8294400) throw new Error('Unsupported Batch Reel dimensions.');
   await fs.mkdir(path.dirname(outputPath),{recursive:true}); const ffmpeg=executable('UPPLAI_FFMPEG_PATH',options.ffmpeg), args=['-y','-loop','1','-framerate','30','-i',imagePath];
   const hasAudio=Boolean(audioPath); if(hasAudio) args.push('-stream_loop','-1','-ss',String(Math.max(0,Number(audio.startOffset)||0)),'-i',audioPath);
   args.push('-t',String(duration),'-filter:v',motionFilter(motion,width,height,duration));

@@ -5,7 +5,7 @@ import { syncMediaBlob } from './media-sync.js';
 const BACKUP_KEY = 'upplai-storage-backups:v1';
 // Explicit allow-list: cloud metadata must never contain OAuth tokens, API keys,
 // encryption keys, or arbitrary browser storage.
-const STATE_KEYS = ['upplai-design-studio:calendar:v1', 'upplai-caption-repository', 'upplai-design-studio:form:v1', 'upplai-storage-preferences:v1', 'upplai-brand-kits:v1', 'upplai-carousel-drafts:v1', 'upplai-reel-projects:v1', 'upplai-audio-library:v1', 'upplai-publishing-history:v1', 'upplai-batch-progress:v1', 'upplai-design-studio:ai-session:v1'];
+const STATE_KEYS = ['upplai-design-studio:calendar:v1', 'upplai-caption-repository', 'upplai-design-studio:form:v1', 'upplai-storage-preferences:v1', 'upplai-brand-kits:v1', 'upplai-carousel-drafts:v1', 'upplai-reel-projects:v1', 'upplai-audio-library:v1', 'upplai-publishing-history:v1', 'upplai-batch-progress:v1', 'upplai-design-studio:ai-session:v1', 'upplai-ai-designer-v3:projects'];
 const SECRET_PATTERN = /(?:token|secret|api[_-]?key|password|credential|encryption)/i;
 function safeState() { return Object.fromEntries(STATE_KEYS.map(key => [key, localStorage.getItem(key)])); }
 function withoutSecrets(value) { if (Array.isArray(value)) return value.map(withoutSecrets); if (!value || typeof value !== 'object') return value; return Object.fromEntries(Object.entries(value).filter(([key]) => !SECRET_PATTERN.test(key)).map(([key,item]) => [key,withoutSecrets(item)])); }

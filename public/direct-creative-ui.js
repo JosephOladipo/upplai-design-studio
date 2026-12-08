@@ -1,5 +1,10 @@
-import { aiImageRequest, activeBrandContext } from '/src/ai-style.js';
-import { saveCreativeArtwork } from '/src/calendar-assets.js';
+/*
+ * AI Designer V3 is now mounted by /ai-designer.js.  This legacy module used
+ * to bind a second set of handlers to the same controls, racing the planner
+ * and persisting a separate session.  It deliberately has no side effects.
+ */
+export {};
+/*
 const q=id=>document.getElementById(id);
 const panel=q('ai-designer-panel'), preview=q('ai-designer-artwork-preview'), status=q('ai-designer-status'), history=q('ai-designer-version-history');
 const controls=document.createElement('div'); controls.className='direct-creative-controls'; controls.innerHTML=`<label>Canvas<select id="dc-ratio"><option>1:1</option><option selected>4:5</option><option>9:16</option><option>16:9</option></select></label><label>Quality<select id="dc-quality"><option value="draft">Draft</option><option value="standard">Standard</option><option value="premium" selected>Premium</option></select></label><label>Independent brand instructions<textarea id="dc-brand" rows="3"></textarea></label><label>Optional native logo file<input id="dc-logo" type="file" accept="image/png,image/jpeg,image/webp"></label>`;
@@ -17,3 +22,4 @@ async function generate(refine=false){if(busy)return;const parent=current(), mod
 const legacy=q('ai-designer-generate').onclick;q('ai-designer-generate').onclick=()=>{if(['carousel','multi_page'].includes(q('ai-designer-format').value)||q('ai-designer-text-mode').value==='native')return legacy();return generate();};
 q('dc-refine-btn').onclick=()=>generate(true);q('dc-download').onclick=()=>{const a=document.createElement('a');a.href=current().image;a.download='creative-'+current().label+'.png';a.click();};q('dc-approve').onclick=async()=>{current().approved=true;render();try{await storage(true);}catch(e){status.textContent='Approval could not be saved.';}};q('dc-copy').onclick=()=>navigator.clipboard.writeText(q('dc-prompt').textContent);q('dc-import').onchange=async e=>{if(busy)return;const f=e.target.files[0];if(!f)return;try{if(!['image/png','image/jpeg','image/webp'].includes(f.type)||f.size>10485760)throw new Error('Choose PNG, JPEG or WebP under 10 MB.');await add({id:crypto.randomUUID(),label:`V${versions.length+1} · Imported`,image:await png(await read(f)),calendarId,approved:false,createdAt:new Date().toISOString()});}catch(e){status.textContent=e.message;}};
 document.addEventListener('calendar:open-ai-designer-prompt',e=>{calendarId=e.detail?.row?.id||null;});storage().then(x=>{if(x&&!versions.length){versions=x.versions||[];selected=x.selected;calendarId=x.calendarId;render();}}).catch(()=>{status.textContent='Local artwork storage unavailable.';});render();
+*/

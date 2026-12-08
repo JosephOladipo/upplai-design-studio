@@ -58,12 +58,16 @@ export async function publishReadyBatch(batch, rows, adapters, { onProgress = ()
   for (const item of next.items.filter(item => (item.state === 'ready' || item.state === 'partially-published' || item.state === 'needs-attention') && itemReady(item))) {
     const row = byId.get(item.postId); if (!row || row.inputFingerprint !== item.version) continue;
     let current = { ...item, state: 'publishing' }; next = setItem(next, item.postId, current); onProgress(next);
-    for (const platform of current.platforms) {
-      if (current.published[platform]?.version === item.version && current.published[platform]?.success) continue;
-      try { current.published = { ...current.published, [platform]: { success: true, version: item.version, ...(await adapters.publish(row, platform, current)) } }; }
-      catch (error) { current.published = { ...current.published, [platform]: { success: false, version: item.version, error: error.message || 'Publish failed.' } }; }
+    const targets = current.destinations?.length ? current.destinations : current.platforms.map(platform => ({id:platform,platform}));
+    for (const destination of targets) {
+      const {id,platform}=destination;
+      if (current.published[id]?.version === item.version && current.published[id]?.success) continue;
+      try { current.published = { ...current.published, [id]: { success: true, version: item.version, ...(await adapters.publish(row, platform, current, destination)) } }; }
+      catch (error) { current.published = { ...current.published, [id]: { success: false, version: item.version, error: error.message || 'Publish failed.' } }; }
+      next = setItem(next, item.postId, current); onProgress(next);
+      next = setItem(next, item.postId, current); onProgress(next);
     }
-    const outcomes = Object.values(current.published); current.state = outcomes.every(outcome => outcome.success) ? outcomes.every(outcome => outcome.scheduled) ? 'scheduled' : 'published' : outcomes.some(outcome => outcome.success) ? 'partially-published' : 'needs-attention'; next = setItem(next, item.postId, current); onProgress(next);
+    const outcomes = targets.map(target => current.published[target.id]); current.state = outcomes.every(outcome => outcome.success) ? outcomes.every(outcome => outcome.scheduled) ? 'scheduled' : 'published' : outcomes.some(outcome => outcome.success) ? 'partially-published' : 'needs-attention'; next = setItem(next, item.postId, current); onProgress(next);
   }
   return { ...next, updatedAt: now() };
 }

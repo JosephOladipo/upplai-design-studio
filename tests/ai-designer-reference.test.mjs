@@ -14,11 +14,11 @@ test('AI Designer reference route is protected multipart and keeps brand image g
   assert.match(server, /feature_subject/);
   assert.match(imageEngine, /aiLogoProhibition/);
 });
-test('AI Designer sends one uploaded image by multipart without browser-side binary persistence', () => {
-  assert.match(client, /aiImageRequest\('ai-designer-reference',data\)/);
-  assert.match(client, /data\.append\('image',referenceFile\)/);
+test('AI Designer V3 sends an optional reference by multipart and persists only durable artwork references', () => {
+  assert.match(client, /aiImageRequest\('direct-creative',fd\)/);
+  assert.match(client, /fd\.append\('image',ref\)/);
   assert.match(client, /URL\.createObjectURL/);
-  assert.match(client, /referenceMetadata/);
-  assert.doesNotMatch(client, /localStorage\.setItem\([^\n]*referenceFile/);
+  assert.match(client, /saveCreativeArtwork/);
+  assert.doesNotMatch(client, /localStorage\.setItem\([^\n]*reference/);
   assert.doesNotMatch(client, /OPENAI_API_KEY/);
 });
